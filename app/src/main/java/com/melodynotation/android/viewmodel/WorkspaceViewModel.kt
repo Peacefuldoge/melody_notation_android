@@ -527,7 +527,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 .onSuccess { created ->
                     PythonBridge.saveScore(created.fullPath, result.sourceText)
                         .onSuccess {
-                            refreshProjectTree(project.path)
+                            refreshProjectsListOnly()
+                            loadProjectTreeAndAutoOpen(project.path, autoOpenFirst = false)
                             openDocument(
                                 TreeNode(
                                     relativePath = created.relativePath,
@@ -537,11 +538,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                 )
                             )
                             closeAudioTranscribeSheet()
-                            emitMessage("已生成简谱：${created.name}（${result.noteCount} 音符）")
+                            notify("已生成简谱：${created.name}（${result.noteCount} 音符）")
                         }
-                        .onFailure { emitMessage("写入简谱失败：${it.message}") }
+                        .onFailure { notify("写入简谱失败：${it.message}") }
                 }
-                .onFailure { emitMessage("创建简谱失败：${it.message}") }
+                .onFailure { notify("创建简谱失败：${it.message}") }
         }
     }
 
@@ -551,7 +552,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (active.kind != "jianpu") return
         scoreActionsFor(active.filePath).onApplySourceText(result.sourceText)
         closeAudioTranscribeSheet()
-        emitMessage("已将 ${result.noteCount} 个识别音符写入当前简谱（可撤销）")
+        notify("已将 ${result.noteCount} 个识别音符写入当前简谱（可撤销）")
     }
 
     fun selectHarmonyTopic(topicId: String) {

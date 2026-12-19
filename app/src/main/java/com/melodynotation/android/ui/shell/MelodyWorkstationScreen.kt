@@ -291,7 +291,7 @@ fun MelodyWorkstationScreen(
     }
 
     if (uiState.showAudioTranscribeSheet) {
-        val activeScore = uiState.activeTab?.scoreDoc
+        val activeScore = uiState.activeTab?.scoreState?.document
         AudioTranscribeSheet(
             state = uiState.audioTranscribeState,
             hasActiveScoreTab = uiState.activeTab?.kind == "jianpu",
