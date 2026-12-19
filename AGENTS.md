@@ -2,7 +2,7 @@
 
 ## 1. Architecture & Compatibility Contract
 
-- This repository is the Android APK port of desktop Melody Notation (`../melody_notation`, v0.5.10), built with **Kotlin + Jetpack Compose (Material 3) + Chaquopy 16.1.0 (Python 3.11)**.
+- This repository is the Android APK port of desktop Melody Notation (`../melody_notation`, v1.0.0), built with **Kotlin + Jetpack Compose (Material 3) + Chaquopy 16.1.0 (Python 3.11)**.
 - Document formats **MUST remain 100% compatible** with the desktop app:
   - `.jianpu` monophonic text score
   - `.drum` v1 & v2 JSON custom drum tracks (iterating `pattern.tracks` and resolving `track.sound` to `kick`/`snare`/`hihat`)

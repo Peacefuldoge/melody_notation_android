@@ -191,7 +191,7 @@ def transcribe_image(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {resolved_key}",
-            "User-Agent": "MelodyNotationAndroid/0.5.10",
+            "User-Agent": "MelodyNotationAndroid/1.0.0",
         },
         method="POST",
     )
