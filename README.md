@@ -25,7 +25,7 @@ Melody Notation Android 是 [Melody Notation](https://github.com/melody-notation
       - Android MidiManager (API 26+ USB-MIDI 输入)
       - FileProvider (系统分享 WAV / MIDI / PNG)
                               |
-                    Chaquopy 16.0.0 (JSON Bridge)
+                    Chaquopy 16.1.0 (JSON Bridge)
                               |
 +-----------------------------v---------------------------------+
 |  Python 3.11 Core Engine (numpy + Pillow + stdlib)            |
@@ -88,7 +88,7 @@ pytest python_tests -v
 
 #### 环境要求
 - **Android Studio**（推荐 Koala 2024.1 或更新版本，内置 JDK 17 与 Android SDK 34）
-- **Python 3.11**（Chaquopy 16.0.0 在构建阶段需要本机 Python 3.11 来解析并打包 `numpy`、`Pillow` 的 Android wheel）
+- **Python 3.11**（Chaquopy 16.1.0 在构建阶段需要本机 Python 3.11 来解析并打包 `numpy`、`Pillow` 的 Android wheel）
 - 网络连接（首次同步需要从 Google Maven / Maven Central / PyPI 下载依赖）
 
 #### 步骤
@@ -110,7 +110,7 @@ pytest python_tests -v
 
 | 路径 | 说明 |
 |---|---|
-| `settings.gradle.kts` / `build.gradle.kts` / `app/build.gradle.kts` | Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.21 + Compose + Chaquopy 16.0.0 构建配置 |
+| `settings.gradle.kts` / `build.gradle.kts` / `app/build.gradle.kts` | Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.21 + Compose + Chaquopy 16.1.0 构建配置 |
 | `app/src/main/java/com/melodynotation/android/` | 原生 Android 应用代码（Compose 工作台、4 大音乐编辑器、音频/MIDI 引擎、Chaquopy 桥接封装） |
 | `app/src/main/python/melody_notation/` | 移植自桌面版 v0.5.10 的纯 Python + numpy + Pillow 核心引擎与 `android_bridge.py` |
 | `app/src/main/assets/samples/` | 内置示例简谱与工程素材 |
