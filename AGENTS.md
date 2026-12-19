@@ -11,14 +11,20 @@
 - Embedded Python code under `app/src/main/python/melody_notation/` **MUST NOT** introduce hard imports of desktop-only or native C-extension packages (`soundfile`, `pretty_midi`, `send2trash`, `PySide6`, `tkinter`, `mido`, `sounddevice`). Chaquopy `pip` dependencies stay minimal (`numpy`, `Pillow` only); WAV export uses `wav_io.py`, MIDI export uses `smf.py`, and audio-to-score uses `audio_to_score.py`.
 - Keep Gradle / Chaquopy aligned: `com.chaquo.python` **16.1.0+** with Gradle 8.7+ and `org.gradle.parallel=false` to avoid Gradle root-project state-lock failures.
 
-## 2. Mandatory Verification Before Commit (Especially Without Local JDK/SDK)
+## 2. Mandatory Verification Before Commit
 
-When local `gradle compileDebugKotlin` is unavailable on the host machine:
+Local Android build toolchain (Plan 1) is installed on this host:
+- Portable JDK 17: `C:\Users\student\Work\.android-build-tools\jdk17`
+- Portable Gradle 8.7: `C:\Users\student\Work\.android-build-tools\gradle-8.7`
+- Android SDK: `C:\Users\student\AppData\Local\Android\Sdk` (via `local.properties`)
+- Upgrade guide for JDK 25 + Gradle 9.1+ + AGP 9.x + Chaquopy 17.2+: `docs/UPGRADE_PLAN_JDK25_AGP9.md`
+
+Before every commit/push:
 1. **Read definitions before writing calls**: Never guess field names, method names, constructor parameters, or Composable signatures from memory (especially in large files like `WorkspaceViewModel.kt` and `MelodyWorkstationScreen.kt`). Always inspect the target class/function definition first.
-2. **Audit every added/modified Kotlin symbol before handing off**:
-   - Verify every referenced property, helper method, Composable parameter, `Icons.*`, and `R.*` resource exists with exact spelling and matching parameter types.
-   - Verify bracket/brace/paren balance across all modified `.kt` files.
-   - Verify 1:1 signature & JSON schema alignment between `android_bridge.py`, `PythonBridge.kt`, and `BridgeModels.kt`.
+2. **Run local Kotlin/APK build verification**:
+   - Fast compile check: `powershell -ExecutionPolicy Bypass -File .\build-local-apk.ps1 -Task compileDebugKotlin`
+   - Full APK build: `powershell -ExecutionPolicy Bypass -File .\build-local-apk.ps1 -Task assembleDebug`
+   - Never ask the user to push Kotlin edits without passing local compilation first.
 3. **Run Python unit tests**: Run `pytest -p no:cacheprovider -v python_tests` whenever Python engine or bridge code changes, and leave zero `__pycache__` or `.pytest_cache` directories in the repo.
 
 ## 3. Android Device & UX Guardrails
