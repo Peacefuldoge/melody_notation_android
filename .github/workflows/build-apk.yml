@@ -1,0 +1,53 @@
+name: Build Android Debug APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  test-and-build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.11
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python engine dependencies & pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy Pillow pytest
+
+      - name: Run Python core & bridge unit tests
+        run: pytest python_tests -v
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Run Kotlin unit tests & assemble Debug APK
+        run: |
+          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace \
+            -PbuildPython="${{ steps.setup-python.outputs.python-path }}"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: melody-notation-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
