@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +70,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,11 +79,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +101,7 @@ import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.viewmodel.ArrangementEditorActions
 import com.melodynotation.android.viewmodel.ArrangementEditorState
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -279,7 +285,7 @@ fun ArrangementEditorScreen(
             }
         }
 
-        // 2. Visual DAW Timeline Overview
+            // 2. Visual DAW Timeline Overview
             item(key = "daw_timeline") {
                 DawTimelineOverviewCard(
                     doc = doc,
@@ -287,6 +293,17 @@ fun ArrangementEditorScreen(
                     selectedClipIndex = selectedClipIdx,
                     onSelectTrack = actions.onSelectTrack,
                     onSelectClip = actions.onSelectClip,
+                    onMoveClip = { trackIdx, clipIdx, clip, newStartBeat ->
+                        actions.onEditClip(
+                            trackIdx,
+                            clipIdx,
+                            newStartBeat,
+                            clip.trimStart,
+                            clip.trimEnd,
+                            clip.reversed,
+                            clip.gain,
+                        )
+                    },
                 )
             }
 
@@ -523,6 +540,15 @@ fun ArrangementEditorScreen(
     }
 }
 
+private data class TimelineClipDragState(
+    val trackIndex: Int,
+    val clipIndex: Int,
+    val originalStartBeat: Double,
+    val targetStartBeat: Double,
+    val effectiveBeats: Double,
+    val label: String,
+)
+
 @Composable
 private fun DawTimelineOverviewCard(
     doc: ArrangementDocument,
@@ -530,14 +556,23 @@ private fun DawTimelineOverviewCard(
     selectedClipIndex: Int?,
     onSelectTrack: (Int?) -> Unit,
     onSelectClip: (Int, Int) -> Unit,
+    onMoveClip: (trackIndex: Int, clipIndex: Int, clip: ArrangementClipModel, newStartBeat: Double) -> Unit,
 ) {
     val palette = LocalMelodyPalette.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+
+    val currentDoc by rememberUpdatedState(doc)
+    val currentOnSelectClip by rememberUpdatedState(onSelectClip)
+    val currentOnMoveClip by rememberUpdatedState(onMoveClip)
+
+    var dragState by remember(doc) { mutableStateOf<TimelineClipDragState?>(null) }
 
     val rulerHeightDp = 28.dp
     val laneHeightDp = 50.dp
     val beatWidthDp = 28.dp
-    val totalBeatsToShow = max(16.0, ((doc.totalBeats / 4.0).toInt() + 2) * 4.0)
+    val dragEndBeat = dragState?.let { it.targetStartBeat + it.effectiveBeats } ?: 0.0
+    val totalBeatsToShow = max(16.0, ((max(doc.totalBeats, dragEndBeat) / 4.0).toInt() + 2) * 4.0)
     val canvasWidthDp = (totalBeatsToShow * beatWidthDp.value).dp
     val laneCount = doc.tracks.size.coerceAtLeast(1)
     val canvasHeightDp = rulerHeightDp + laneHeightDp * laneCount
@@ -547,24 +582,32 @@ private fun DawTimelineOverviewCard(
     val beatWidthPx = with(density) { beatWidthDp.toPx() }
     val minClipWidthPx = with(density) { 24.dp.toPx() }
 
-    val rulerTextPaint = remember(palette.secondary) {
+    val rulerTextPaint = remember(palette.secondary, density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.secondary.toArgb()
             textSize = with(density) { 10.sp.toPx() }
             typeface = Typeface.DEFAULT_BOLD
         }
     }
-    val clipTitlePaint = remember(palette.onAccent) {
+    val clipTitlePaint = remember(palette.onAccent, density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.onAccent.toArgb()
             textSize = with(density) { 11.sp.toPx() }
             typeface = Typeface.DEFAULT_BOLD
         }
     }
-    val clipSubPaint = remember(palette.onAccent) {
+    val clipSubPaint = remember(palette.onAccent, density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = palette.onAccent.copy(alpha = 0.85f).toArgb()
             textSize = with(density) { 9.5.sp.toPx() }
+        }
+    }
+    val dragBadgePaint = remember(palette.onAccent, density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.onAccent.toArgb()
+            textSize = with(density) { 10.sp.toPx() }
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
         }
     }
 
@@ -587,11 +630,28 @@ private fun DawTimelineOverviewCard(
                     style = MaterialTheme.typography.titleSmall,
                     color = palette.ink,
                 )
-                Text(
-                    text = "点按片段块可编辑裁剪 / 反转 / 增益",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.secondary,
-                )
+                val activeDrag = dragState
+                if (activeDrag != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accent)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "移动中 → ${formatBeat(activeDrag.targetStartBeat)} 拍",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onAccent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "点按选片段 · 长按拖动移位",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondary,
+                    )
+                }
             }
             HorizontalDivider(color = palette.line, thickness = 1.dp)
 
@@ -685,6 +745,68 @@ private fun DawTimelineOverviewCard(
                                         onSelectTrack(trackIdx)
                                     }
                                 }
+                            }
+                            .pointerInput(beatWidthPx, rulerHeightPx, laneHeightPx, minClipWidthPx) {
+                                var accumulatedDx = 0f
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { startOffset ->
+                                        val latestDoc = currentDoc
+                                        if (startOffset.y < rulerHeightPx || latestDoc.tracks.isEmpty()) return@detectDragGesturesAfterLongPress
+                                        val trackIdx = ((startOffset.y - rulerHeightPx) / laneHeightPx).toInt()
+                                        if (trackIdx !in latestDoc.tracks.indices) return@detectDragGesturesAfterLongPress
+                                        val track = latestDoc.tracks[trackIdx]
+                                        val hitClipIndex = track.clips.indexOfFirst { clip ->
+                                            val left = (clip.startBeat * beatWidthPx).toFloat()
+                                            val width = max(minClipWidthPx, (clip.effectiveBeats * beatWidthPx).toFloat())
+                                            startOffset.x in left..(left + width)
+                                        }
+                                        if (hitClipIndex >= 0) {
+                                            val clip = track.clips[hitClipIndex]
+                                            accumulatedDx = 0f
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            currentOnSelectClip(trackIdx, hitClipIndex)
+                                            dragState = TimelineClipDragState(
+                                                trackIndex = trackIdx,
+                                                clipIndex = hitClipIndex,
+                                                originalStartBeat = clip.startBeat,
+                                                targetStartBeat = clip.startBeat,
+                                                effectiveBeats = clip.effectiveBeats,
+                                                label = clipBaseName(clip.source),
+                                            )
+                                        }
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        val active = dragState ?: return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        accumulatedDx += dragAmount.x
+                                        val rawBeat = (active.originalStartBeat + accumulatedDx / beatWidthPx).coerceAtLeast(0.0)
+                                        val snappedBeat = roundQuarterBeat(rawBeat).coerceAtLeast(0.0)
+                                        if (snappedBeat != active.targetStartBeat) {
+                                            dragState = active.copy(targetStartBeat = snappedBeat)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val active = dragState
+                                        dragState = null
+                                        if (active != null && abs(active.targetStartBeat - active.originalStartBeat) > 1e-4) {
+                                            val clip = currentDoc.tracks
+                                                .getOrNull(active.trackIndex)
+                                                ?.clips
+                                                ?.getOrNull(active.clipIndex)
+                                            if (clip != null) {
+                                                currentOnMoveClip(
+                                                    active.trackIndex,
+                                                    active.clipIndex,
+                                                    clip,
+                                                    active.targetStartBeat,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragState = null
+                                    },
+                                )
                             },
                     ) {
                         // Ruler background
@@ -758,8 +880,12 @@ private fun DawTimelineOverviewCard(
                                 val top = laneTop + clipPadV
                                 val isClipSelected = selectedTrackIndex == ti && selectedClipIndex == ci
 
+                                val isBeingDragged = dragState?.let {
+                                    it.trackIndex == ti && it.clipIndex == ci
+                                } == true
                                 val rawColor = if (clip.missing) palette.error else baseColor
-                                val fillColor = if (track.muted) rawColor.copy(alpha = 0.38f) else rawColor.copy(alpha = 0.88f)
+                                val baseAlpha = if (track.muted) 0.38f else 0.88f
+                                val fillColor = rawColor.copy(alpha = if (isBeingDragged) baseAlpha * 0.40f else baseAlpha)
 
                                 drawRoundRect(
                                     color = fillColor,
@@ -798,6 +924,61 @@ private fun DawTimelineOverviewCard(
                                     )
                                 }
                             }
+                        }
+
+                        // Live ghost preview outline + target beat badge while dragging a clip
+                        dragState?.let { ds ->
+                            val ghostLeft = (ds.targetStartBeat * beatWidthPx).toFloat()
+                            val ghostWidth = max(minClipWidthPx, (ds.effectiveBeats * beatWidthPx).toFloat())
+                            val ghostTop = rulerHeightPx + ds.trackIndex * laneHeightPx + clipPadV
+                            val ghostHeight = laneHeightPx - clipPadV * 2
+
+                            // Vertical snap guide from ruler to bottom of timeline
+                            drawLine(
+                                color = palette.scoreSelectedLine,
+                                start = Offset(ghostLeft, rulerHeightPx),
+                                end = Offset(ghostLeft, size.height),
+                                strokeWidth = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                            )
+
+                            // Translucent ghost clip block with dashed highlight border
+                            drawRoundRect(
+                                color = palette.selected.copy(alpha = 0.65f),
+                                topLeft = Offset(ghostLeft, ghostTop),
+                                size = Size(ghostWidth, ghostHeight),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            )
+                            drawRoundRect(
+                                color = palette.scoreSelectedLine,
+                                topLeft = Offset(ghostLeft, ghostTop),
+                                size = Size(ghostWidth, ghostHeight),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                style = Stroke(
+                                    width = 2.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f),
+                                ),
+                            )
+
+                            // Target beat badge pill on ruler
+                            val badgeText = "${formatBeat(ds.targetStartBeat)}拍"
+                            val badgeWidth = max(44.dp.toPx(), dragBadgePaint.measureText(badgeText) + 12.dp.toPx())
+                            val badgeHeight = 18.dp.toPx()
+                            val badgeLeft = (ghostLeft - badgeWidth * 0.5f)
+                                .coerceIn(2.dp.toPx(), (size.width - badgeWidth - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()))
+                            val badgeTop = (rulerHeightPx - badgeHeight) * 0.5f
+                            drawRoundRect(
+                                color = palette.accent,
+                                topLeft = Offset(badgeLeft, badgeTop),
+                                size = Size(badgeWidth, badgeHeight),
+                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                badgeText,
+                                badgeLeft + badgeWidth * 0.5f,
+                                badgeTop + badgeHeight * 0.72f,
+                                dragBadgePaint,
+                            )
                         }
                     }
                 }

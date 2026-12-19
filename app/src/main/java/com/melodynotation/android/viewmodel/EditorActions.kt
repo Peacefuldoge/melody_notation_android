@@ -21,6 +21,7 @@ data class PianoPanelState(
     val startOctave: Int = 3, // Visible window starts at C{startOctave}, valid 2..5
     val heldPitches: Set<Int> = emptySet(),
     val isRecording: Boolean = false,
+    val recordingQuantum: Double = 0.5, // 0.5 (1/2 beat), 0.25 (1/4 beat), 0.125 (1/8 beat)
     val recordedNoteCount: Int = 0,
     val hasRecordingToExport: Boolean = false,
     val midiStatus: MidiInputStatus = MidiInputStatus(),
@@ -30,6 +31,7 @@ data class PianoPanelActions(
     val onToggleExpanded: () -> Unit,
     val onSelectKeyboardInstrument: (String) -> Unit,
     val onChangeStartOctave: (Int) -> Unit,
+    val onChangeRecordingQuantum: (Double) -> Unit,
     val onRefreshMidi: () -> Unit,
     val onNoteOn: (pitch: Int, velocity: Int) -> Unit,
     val onNoteOff: (pitch: Int) -> Unit,
@@ -43,7 +45,7 @@ data class ScoreEditorState(
     val renderResult: ScoreRenderResult? = null,
     val renderVersion: Long = 0L, // Incremented every time PNG file is rewritten so Compose reloads bitmap
     val isRendering: Boolean = false,
-    val barsPerRow: Int = 3,
+    val barsPerRow: Int = 0, // 0 = Auto Wrap by density, 1..8 = fixed bars per row
     val selectedBar: Int? = null,
     val selectedNote: Int? = null,
     val slurAnchor: Pair<Int, Int>? = null,
@@ -76,6 +78,8 @@ data class ScoreEditorActions(
     ) -> Unit,
     val onDeleteNote: (bar: Int, index: Int) -> Unit,
     val onAddBar: () -> Unit,
+    val onReflowMeasures: () -> Unit,
+    val onSmartAddNote: (degree: Int, octave: Int, beats: Double, accidental: Int) -> Unit,
     val onSetSlurAnchor: (Pair<Int, Int>?) -> Unit,
     val onToggleSlur: (startBar: Int, startNote: Int, endBar: Int, endNote: Int) -> Unit,
     val onRemoveSlur: (bar: Int, index: Int) -> Unit,
@@ -86,6 +90,7 @@ data class ScoreEditorActions(
         numerator: Int,
         denominator: Int,
     ) -> Unit,
+    val onSetKeyChange: (bar: Int, key: String) -> Unit,
     val onChangeBarsPerRow: (Int) -> Unit,
     val onToggleSourceEditor: () -> Unit,
     val onApplySourceText: (String) -> Unit,

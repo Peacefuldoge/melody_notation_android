@@ -297,13 +297,53 @@ private val MelodyTypography = Typography(
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp),
 )
 
+enum class UiLanguage(
+    val key: String,
+    val label: String,
+) {
+    ZH("zh", "中文"),
+    EN("en", "English");
+
+    companion object {
+        fun fromKey(key: String?): UiLanguage =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: ZH
+    }
+}
+
+@Immutable
+data class VisionConfig(
+    val apiKey: String = "",
+    val baseUrl: String = MelodyThemeDefaults.DEFAULT_VISION_BASE_URL,
+    val model: String = MelodyThemeDefaults.DEFAULT_VISION_MODEL,
+) {
+    val isConfigured: Boolean
+        get() = apiKey.isNotBlank() && baseUrl.isNotBlank() && model.isNotBlank()
+}
+
 val LocalMelodyPalette = staticCompositionLocalOf { LightPalette }
+val LocalUiLanguage = staticCompositionLocalOf { UiLanguage.ZH }
+
+object UiStrings {
+    fun pick(language: UiLanguage, zh: String, en: String): String =
+        if (language == UiLanguage.EN) en else zh
+}
+
+@Composable
+fun uiText(zh: String, en: String): String =
+    UiStrings.pick(LocalUiLanguage.current, zh, en)
 
 object MelodyThemeDefaults {
     const val PREFS_NAME = "melody_notation_prefs"
     const val KEY_THEME = "theme_id"
+    const val KEY_LANGUAGE = "ui_language"
     const val KEY_BARS_PER_ROW = "default_bars_per_row"
     const val KEY_LAST_PROJECT = "last_project_root"
+    const val KEY_VISION_API_KEY = "vision_api_key"
+    const val KEY_VISION_BASE_URL = "vision_base_url"
+    const val KEY_VISION_MODEL = "vision_model"
+
+    const val DEFAULT_VISION_BASE_URL = "https://api.deepseek.com"
+    const val DEFAULT_VISION_MODEL = "deepseek-flash"
 
     fun loadTheme(context: Context): MelodyThemeId {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -317,15 +357,27 @@ object MelodyThemeDefaults {
             .apply()
     }
 
+    fun loadLanguage(context: Context): UiLanguage {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return UiLanguage.fromKey(prefs.getString(KEY_LANGUAGE, UiLanguage.ZH.key))
+    }
+
+    fun saveLanguage(context: Context, language: UiLanguage) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LANGUAGE, language.key)
+            .apply()
+    }
+
     fun loadBarsPerRow(context: Context): Int {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getInt(KEY_BARS_PER_ROW, 3).coerceIn(1, 8)
+        return prefs.getInt(KEY_BARS_PER_ROW, 0).coerceIn(0, 8)
     }
 
     fun saveBarsPerRow(context: Context, barsPerRow: Int) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putInt(KEY_BARS_PER_ROW, barsPerRow.coerceIn(1, 8))
+            .putInt(KEY_BARS_PER_ROW, barsPerRow.coerceIn(0, 8))
             .apply()
     }
 
@@ -340,15 +392,39 @@ object MelodyThemeDefaults {
             .putString(KEY_LAST_PROJECT, projectRoot)
             .apply()
     }
+
+    fun loadVisionConfig(context: Context): VisionConfig {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return VisionConfig(
+            apiKey = prefs.getString(KEY_VISION_API_KEY, "") ?: "",
+            baseUrl = prefs.getString(KEY_VISION_BASE_URL, DEFAULT_VISION_BASE_URL)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_VISION_BASE_URL,
+            model = prefs.getString(KEY_VISION_MODEL, DEFAULT_VISION_MODEL)
+                ?.takeIf { it.isNotBlank() } ?: DEFAULT_VISION_MODEL,
+        )
+    }
+
+    fun saveVisionConfig(context: Context, config: VisionConfig) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_VISION_API_KEY, config.apiKey.trim())
+            .putString(KEY_VISION_BASE_URL, config.baseUrl.trim().ifBlank { DEFAULT_VISION_BASE_URL })
+            .putString(KEY_VISION_MODEL, config.model.trim().ifBlank { DEFAULT_VISION_MODEL })
+            .apply()
+    }
 }
 
 @Composable
 fun MelodyTheme(
     themeId: MelodyThemeId = MelodyThemeId.LIGHT,
+    language: UiLanguage = UiLanguage.ZH,
     content: @Composable () -> Unit,
 ) {
     val palette = paletteFor(themeId)
-    CompositionLocalProvider(LocalMelodyPalette provides palette) {
+    CompositionLocalProvider(
+        LocalMelodyPalette provides palette,
+        LocalUiLanguage provides language,
+    ) {
         MaterialTheme(
             colorScheme = palette.toMaterialColorScheme(),
             typography = MelodyTypography,

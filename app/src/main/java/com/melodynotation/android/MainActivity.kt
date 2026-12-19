@@ -1,14 +1,20 @@
 package com.melodynotation.android
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
@@ -18,6 +24,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melodynotation.android.ui.shell.MelodyWorkstationScreen
 import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.ui.theme.MelodyTheme
+import com.melodynotation.android.viewmodel.SaveToDeviceEvent
 import com.melodynotation.android.viewmodel.ShareFileEvent
 import com.melodynotation.android.viewmodel.WorkspaceViewModel
 import java.io.File
@@ -30,13 +37,43 @@ class MainActivity : ComponentActivity() {
             val workspaceViewModel: WorkspaceViewModel = viewModel()
             val uiState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
 
+            var pendingSaveEvent by remember { mutableStateOf<SaveToDeviceEvent?>(null) }
+
+            val openDocumentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri: Uri? ->
+                if (uri != null) {
+                    workspaceViewModel.importDocumentFromUri(uri)
+                }
+            }
+
+            val createDocumentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("*/*"),
+            ) { uri: Uri? ->
+                val event = pendingSaveEvent
+                pendingSaveEvent = null
+                if (uri != null && event != null) {
+                    workspaceViewModel.writeFileToUri(event.sourceFilePath, uri)
+                }
+            }
+
             LaunchedEffect(workspaceViewModel) {
                 workspaceViewModel.shareEvents.collect { event ->
                     launchShareSheet(event)
                 }
             }
 
-            MelodyTheme(themeId = uiState.themeId) {
+            LaunchedEffect(workspaceViewModel) {
+                workspaceViewModel.saveToDeviceEvents.collect { event ->
+                    pendingSaveEvent = event
+                    createDocumentLauncher.launch(event.suggestedName)
+                }
+            }
+
+            MelodyTheme(
+                themeId = uiState.themeId,
+                language = uiState.language,
+            ) {
                 val palette = LocalMelodyPalette.current
                 val isDark = uiState.themeId.isDark
                 SideEffect {
@@ -51,6 +88,7 @@ class MainActivity : ComponentActivity() {
 
                 MelodyWorkstationScreen(
                     viewModel = workspaceViewModel,
+                    onRequestImportFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }

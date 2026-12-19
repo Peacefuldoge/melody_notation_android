@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.melodynotation.android.ui.theme.LocalMelodyPalette
+import com.melodynotation.android.ui.theme.uiText
 import com.melodynotation.android.viewmodel.HarmonyReaderState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,13 +74,17 @@ fun HelpHarmonySheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "使用指南与和声参考",
+                    text = uiText("使用指南与和声参考", "Guide & Harmony Reference"),
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.ink,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "关闭", tint = palette.secondary)
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = uiText("关闭", "Close"),
+                        tint = palette.secondary,
+                    )
                 }
             }
 
@@ -91,12 +96,12 @@ fun HelpHarmonySheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("简谱语法速查") },
+                    text = { Text(uiText("简谱语法速查", "Jianpu Syntax")) },
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("和声与配器指南") },
+                    text = { Text(uiText("和声与配器指南", "Harmony Guides")) },
                 )
             }
 

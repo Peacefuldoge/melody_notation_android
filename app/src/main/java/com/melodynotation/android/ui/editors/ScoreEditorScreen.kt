@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -89,13 +90,14 @@ import com.melodynotation.android.bridge.ScoreRenderResult
 import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.viewmodel.ScoreEditorActions
 import com.melodynotation.android.viewmodel.ScoreEditorState
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private val SCORE_KEYS = listOf("C", "G", "D", "A", "E", "B", "F", "Bb", "Eb", "Ab", "Db", "Gb")
 private val TIME_SIGNATURES = listOf(2 to 4, 3 to 4, 4 to 4, 6 to 8)
-private val BARS_PER_ROW_OPTIONS = listOf(2, 3, 4, 5)
+private val BARS_PER_ROW_OPTIONS = listOf(0, 2, 3, 4, 5)
 private val DURATION_OPTIONS: List<Pair<String, Double>> = listOf(
     "1/8" to 0.125,
     "1/4" to 0.25,
@@ -112,6 +114,15 @@ private val ACCIDENTAL_OPTIONS: List<Pair<String, Int>> = listOf(
     "♮" to 0,
     "#" to 1,
 )
+
+private fun formatScoreBeat(value: Double): String {
+    val rounded = (value * 1000.0).roundToInt() / 1000.0
+    return if (rounded == rounded.toLong().toDouble()) {
+        rounded.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.3f", rounded).trimEnd('0').trimEnd('.')
+    }
+}
 
 private fun ornamentLabel(code: String): String = when (code) {
     "" -> "无"
@@ -183,6 +194,7 @@ fun ScoreEditorScreen(
                 onEditTitleAndBpm = { showTitleBpmDialog = true },
                 onUpdateMeta = actions.onUpdateMeta,
                 onChangeBarsPerRow = actions.onChangeBarsPerRow,
+                onReflowMeasures = actions.onReflowMeasures,
                 onToggleSourceEditor = actions.onToggleSourceEditor,
                 onTogglePianoPanel = actions.pianoActions.onToggleExpanded,
             )
@@ -205,12 +217,7 @@ fun ScoreEditorScreen(
                 allowInternalVerticalScroll = !isCompactHeight,
                 onSelectNote = actions.onSelectNote,
                 onQuickAddNote = {
-                    val lastBar = doc.measures.lastOrNull()
-                    if (lastBar != null && lastBar.sumOf { it.beats } < doc.beatsPerBar - 1e-4) {
-                        actions.onInsertNote(doc.measures.size, -1, 1, 0, 1.0, 0)
-                    } else {
-                        actions.onInsertNote(-1, -1, 1, 0, 1.0, 0)
-                    }
+                    actions.onSmartAddNote(1, 0, 1.0, 0)
                 },
                 onAddBar = actions.onAddBar,
                 modifier = if (isCompactHeight) {
@@ -279,6 +286,7 @@ private fun ScoreMetadataHeader(
     onEditTitleAndBpm: () -> Unit,
     onUpdateMeta: (title: String, key: String, bpm: Int, numerator: Int, denominator: Int) -> Unit,
     onChangeBarsPerRow: (Int) -> Unit,
+    onReflowMeasures: () -> Unit,
     onToggleSourceEditor: () -> Unit,
     onTogglePianoPanel: () -> Unit,
 ) {
@@ -386,7 +394,7 @@ private fun ScoreMetadataHeader(
                         Icon(Icons.Default.Remove, contentDescription = "减慢 BPM", tint = palette.ink, modifier = Modifier.size(16.dp))
                     }
                     Text(
-                        text = "♩=${doc.bpm}",
+                        text = "BPM ${doc.bpm}",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.ink,
                         modifier = Modifier
@@ -434,7 +442,7 @@ private fun ScoreMetadataHeader(
                     }
                 }
 
-                // Bars-per-row selector (2-5)
+                // Bars-per-row selector (0=Auto, 2..5 fixed)
                 Box {
                     OutlinedButton(
                         onClick = { barsMenuExpanded = true },
@@ -444,7 +452,7 @@ private fun ScoreMetadataHeader(
                         modifier = Modifier.height(34.dp),
                     ) {
                         Text(
-                            text = "每行 ${barsPerRow} 节",
+                            text = if (barsPerRow == 0) "自动排布" else "$barsPerRow 小节/行",
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.ink,
                         )
@@ -455,7 +463,12 @@ private fun ScoreMetadataHeader(
                     ) {
                         BARS_PER_ROW_OPTIONS.forEach { count ->
                             DropdownMenuItem(
-                                text = { Text("每行 $count 小节") },
+                                text = {
+                                    Text(
+                                        text = if (count == 0) "自动排布 (按密度)" else "$count 小节/行",
+                                        fontWeight = if (count == barsPerRow) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
                                 onClick = {
                                     barsMenuExpanded = false
                                     onChangeBarsPerRow(count)
@@ -463,6 +476,32 @@ private fun ScoreMetadataHeader(
                             )
                         }
                     }
+                }
+
+                // Reflow measures action button
+                OutlinedButton(
+                    onClick = onReflowMeasures,
+                    enabled = doc.noteCount > 0 || doc.measures.size > 1,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (doc.invalidBars.isNotEmpty()) palette.accent else palette.line,
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = if (doc.invalidBars.isNotEmpty()) palette.accent else palette.secondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "整理小节",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (doc.invalidBars.isNotEmpty()) palette.accent else palette.ink,
+                    )
                 }
 
                 // Toggle Source Editor button
@@ -740,36 +779,40 @@ private fun ScoreInspectorSection(
             HorizontalDivider(color = palette.line, thickness = 1.dp)
 
             if (selectedNote == null) {
+                val activeBarNum = doc.measures.size.coerceAtLeast(1)
+                val activeBarUsed = doc.barBeats.getOrNull(activeBarNum - 1)
+                    ?: doc.measures.getOrNull(activeBarNum - 1)?.sumOf { it.beats }
+                    ?: 0.0
+
                 // Quick bar when no note is selected
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    BarBeatProgressPill(
+                        barNumber = activeBarNum,
+                        usedBeats = activeBarUsed,
+                        capacityBeats = doc.beatsPerBar,
+                    )
                     Text(
                         text = if (doc.noteCount == 0) {
-                            "空简谱 · 可点击添加音符或使用钢琴录制"
+                            "空简谱 · 可点击添加或钢琴录制"
                         } else {
-                            "点击谱面音符以编辑 · 共 ${doc.barCount} 小节 ${doc.noteCount} 音"
+                            "共 ${doc.barCount} 小节 ${doc.noteCount} 音"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
                             onClick = {
-                                val lastBar = doc.measures.lastOrNull()
-                                if (lastBar != null && lastBar.sumOf { it.beats } < doc.beatsPerBar - 1e-4) {
-                                    actions.onInsertNote(doc.measures.size, -1, 1, 0, 1.0, 0)
-                                } else {
-                                    actions.onInsertNote(-1, -1, 1, 0, 1.0, 0)
-                                }
+                                actions.onSmartAddNote(1, 0, 1.0, 0)
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.accent,
@@ -799,6 +842,8 @@ private fun ScoreInspectorSection(
                 val ornamentList = ornaments.ifEmpty {
                     listOf("", "tr", "mordent", "lower_mordent", "turn", "staccato", "accent", "tenuto", "tremolo")
                 }
+                var barKeyMenuExpanded by remember(bar) { mutableStateOf(false) }
+                val currentBarKeyChange = doc.keyChanges[bar.toString()]
 
                 fun applyNoteEdit(
                     degree: Int = selectedNote.degree,
@@ -850,6 +895,15 @@ private fun ScoreInspectorSection(
                                     fontFamily = FontFamily.Monospace,
                                 )
                             }
+                            val selectedBarUsed = doc.barBeats.getOrNull(bar - 1)
+                                ?: doc.measures.getOrNull(bar - 1)?.sumOf { it.beats }
+                                ?: 0.0
+                            BarBeatProgressPill(
+                                barNumber = bar,
+                                usedBeats = selectedBarUsed,
+                                capacityBeats = doc.beatsPerBar,
+                                compact = true,
+                            )
                         }
 
                         Row(
@@ -1087,10 +1141,134 @@ private fun ScoreInspectorSection(
                         ) {
                             Text("+ 小节", style = MaterialTheme.typography.labelSmall, color = palette.ink)
                         }
+                        // Mid-piece key change dropdown (bar >= 2) / main key selector (bar == 1)
+                        Box {
+                            val hasBarKeyChange = bar >= 2 && !currentBarKeyChange.isNullOrBlank()
+                            OutlinedButton(
+                                onClick = { barKeyMenuExpanded = true },
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasBarKeyChange) palette.accent else palette.line,
+                                ),
+                                shape = RoundedCornerShape(7.dp),
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        bar == 1 -> "本小节主调: 1=${doc.key}"
+                                        hasBarKeyChange -> "本小节转调: 1=$currentBarKeyChange"
+                                        else -> "本小节转调: 默认"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hasBarKeyChange) palette.accent else palette.ink,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = barKeyMenuExpanded,
+                                onDismissRequest = { barKeyMenuExpanded = false },
+                            ) {
+                                if (bar >= 2) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "不转调 (默认)",
+                                                fontWeight = if (currentBarKeyChange.isNullOrBlank()) {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
+                                            )
+                                        },
+                                        onClick = {
+                                            barKeyMenuExpanded = false
+                                            actions.onSetKeyChange(bar, "")
+                                        },
+                                    )
+                                }
+                                SCORE_KEYS.forEach { k ->
+                                    val isSelectedKey = if (bar == 1) {
+                                        k.equals(doc.key, ignoreCase = true)
+                                    } else {
+                                        k.equals(currentBarKeyChange, ignoreCase = true)
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "1=$k",
+                                                fontWeight = if (isSelectedKey) {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
+                                            )
+                                        },
+                                        onClick = {
+                                            barKeyMenuExpanded = false
+                                            if (bar == 1) {
+                                                actions.onUpdateMeta(doc.title, k, doc.bpm, doc.numerator, doc.denominator)
+                                            } else {
+                                                actions.onSetKeyChange(bar, k)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BarBeatProgressPill(
+    barNumber: Int,
+    usedBeats: Double,
+    capacityBeats: Double,
+    compact: Boolean = false,
+) {
+    val palette = LocalMelodyPalette.current
+    val isOverfull = usedBeats > capacityBeats + 1e-4
+    val isIncomplete = usedBeats > 1e-4 && usedBeats < capacityBeats - 1e-4
+
+    val bg = when {
+        isOverfull -> palette.scoreInvalidFill
+        isIncomplete -> palette.selected
+        else -> palette.soft
+    }
+    val fg = when {
+        isOverfull -> palette.scoreInvalidInk
+        isIncomplete -> palette.accent
+        else -> palette.secondary
+    }
+    val borderColor = when {
+        isOverfull -> palette.scoreInvalidInk.copy(alpha = 0.45f)
+        isIncomplete -> palette.accent.copy(alpha = 0.45f)
+        else -> palette.line
+    }
+
+    val label = if (compact) {
+        "${formatScoreBeat(usedBeats)}/${formatScoreBeat(capacityBeats)}拍"
+    } else {
+        "第 $barNumber 小节 · ${formatScoreBeat(usedBeats)} / ${formatScoreBeat(capacityBeats)} 拍"
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(7.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            fontWeight = if (isOverfull || isIncomplete) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 

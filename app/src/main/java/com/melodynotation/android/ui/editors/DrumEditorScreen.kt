@@ -26,12 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -623,7 +623,7 @@ private fun DrumTrackRow(
                     modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.VolumeUp,
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "试听 ${track.name}",
                         tint = trackAccent,
                         modifier = Modifier.size(16.dp),
@@ -825,7 +825,7 @@ private fun EditDrumTrackDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(v.name, style = MaterialTheme.typography.bodyMedium, color = palette.ink)
-                        Icon(Icons.Default.VolumeUp, contentDescription = "试听", tint = accent, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "试听", tint = accent, modifier = Modifier.size(16.dp))
                     }
                 }
                 OutlinedButton(

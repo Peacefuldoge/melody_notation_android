@@ -12,6 +12,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 from typing import Optional
 
@@ -37,6 +38,186 @@ def _soft_trash(target: Path, trash_base: Path | None = None) -> Path:
         counter += 1
     shutil.move(str(target), str(dest))
     return dest
+
+
+_TRASH_NAME_RE = re.compile(r'^(\d{8}_\d{6}_\d{6})(?:_(\d+))?_(.+)$')
+
+
+def _parse_trash_entry_name(trash_name: str, entry: Path) -> tuple[str, str]:
+    """Return ``(original_name, deleted_at_iso)`` for an entry in `.trash/`."""
+    m = _TRASH_NAME_RE.match(trash_name)
+    if m:
+        raw_ts, _, orig = m.groups()
+        try:
+            dt = datetime.strptime(raw_ts, '%Y%m%d_%H%M%S_%f')
+            return orig, dt.strftime('%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            pass
+    try:
+        mtime = datetime.fromtimestamp(entry.stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
+    except OSError:
+        mtime = ''
+    return trash_name, mtime
+
+
+def _trash_item_kind(entry: Path) -> str:
+    if entry.is_dir():
+        return 'project' if (entry / MANIFEST).is_file() else 'folder'
+    ext = entry.suffix.lower()
+    if ext == '.jianpu':
+        return 'jianpu'
+    if ext == '.drum':
+        return 'drum'
+    if ext == '.mtrack':
+        return 'mtrack'
+    return 'folder' if entry.is_dir() else 'jianpu'
+
+
+def _path_size_bytes(entry: Path) -> int:
+    try:
+        if entry.is_file() and not entry.is_symlink():
+            return entry.stat().st_size
+        if entry.is_dir() and not entry.is_symlink():
+            total = 0
+            for child in entry.rglob('*'):
+                if child.is_file() and not child.is_symlink():
+                    try:
+                        total += child.stat().st_size
+                    except OSError:
+                        pass
+            return total
+    except OSError:
+        pass
+    return 0
+
+
+def _resolve_trash_entry(storage_root: str | Path, trash_name: str) -> tuple[Path, Path]:
+    """Safely resolve a single direct child inside `<storage_root>/.trash/`."""
+    name = str(trash_name or '').strip()
+    if not name or name in ('.', '..') or '/' in name or '\\' in name:
+        raise WorkspaceError('无效的回收站项目名称')
+    root = Path(storage_root).expanduser().resolve()
+    trash_dir = (root / '.trash').resolve()
+    if not trash_dir.is_dir():
+        raise WorkspaceError('回收站为空或不存在')
+    entry = trash_dir / name
+    if entry.is_symlink():
+        raise WorkspaceError('不支持操作回收站中的符号链接')
+    resolved = entry.resolve()
+    if resolved.parent != trash_dir or not resolved.exists():
+        raise WorkspaceError(f'找不到回收站项目：{name}')
+    return root, resolved
+
+
+def _unique_destination(parent: Path, original_name: str, is_file: bool) -> Path:
+    dest = parent / original_name
+    if not dest.exists():
+        return dest
+    if is_file:
+        p = Path(original_name)
+        stem, suffix = p.stem, p.suffix
+    else:
+        stem, suffix = original_name, ''
+    counter = 1
+    while True:
+        candidate = parent / f'{stem} ({counter}){suffix}'
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
+def list_trash_items(storage_root: str | Path) -> list[dict]:
+    """List soft-deleted projects, folders, and documents in `<storage_root>/.trash/`."""
+    root = Path(storage_root).expanduser().resolve()
+    trash_dir = root / '.trash'
+    if not trash_dir.is_dir():
+        return []
+    items = []
+    for entry in trash_dir.iterdir():
+        if entry.is_symlink():
+            continue
+        original_name, deleted_at = _parse_trash_entry_name(entry.name, entry)
+        items.append({
+            'trash_name': entry.name,
+            'original_name': original_name,
+            'kind': _trash_item_kind(entry),
+            'deleted_at': deleted_at,
+            'size_bytes': _path_size_bytes(entry),
+            'full_path': str(entry.resolve()),
+        })
+    items.sort(key=lambda item: (item['deleted_at'], item['trash_name']), reverse=True)
+    return items
+
+
+def restore_trash_entry(
+    storage_root: str | Path,
+    trash_name: str,
+    target_project_root: str | Path | None = None,
+) -> dict:
+    """Restore a trashed project into storage_root or a file/folder into target_project_root."""
+    root, entry = _resolve_trash_entry(storage_root, trash_name)
+    kind = _trash_item_kind(entry)
+    original_name, _ = _parse_trash_entry_name(entry.name, entry)
+    clean_name = validate_name(original_name)
+
+    if kind == 'project':
+        dest_parent = root
+    else:
+        if not target_project_root or not str(target_project_root).strip():
+            raise WorkspaceError('还原文档或文件夹需要指定目标工程目录')
+        dest_parent = Path(target_project_root).expanduser().resolve()
+        if not dest_parent.is_dir():
+            raise WorkspaceError(f'目标工程目录不存在：{dest_parent}')
+
+    dest = _unique_destination(dest_parent, clean_name, is_file=entry.is_file())
+    shutil.move(str(entry), str(dest))
+
+    # If a restored project was renamed due to collision, sync its manifest name.
+    if kind == 'project' and dest.name != clean_name:
+        manifest = dest / MANIFEST
+        if manifest.is_file():
+            try:
+                data = json.loads(manifest.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    data['name'] = dest.name
+                    manifest.write_text(
+                        json.dumps(data, ensure_ascii=False, indent=2) + '\n',
+                        encoding='utf-8',
+                    )
+            except (OSError, ValueError, TypeError):
+                pass
+
+    return {
+        'restored_path': str(dest),
+        'kind': kind,
+        'name': dest.name,
+    }
+
+
+def delete_trash_entry(storage_root: str | Path, trash_name: str) -> dict:
+    """Permanently delete a single item from `<storage_root>/.trash/`."""
+    _, entry = _resolve_trash_entry(storage_root, trash_name)
+    if entry.is_dir():
+        shutil.rmtree(entry)
+    else:
+        entry.unlink()
+    return {'deleted_trash_name': str(trash_name)}
+
+
+def empty_trash_dir(storage_root: str | Path) -> dict:
+    """Permanently remove all entries inside `<storage_root>/.trash/`."""
+    root = Path(storage_root).expanduser().resolve()
+    trash_dir = root / '.trash'
+    if not trash_dir.is_dir():
+        return {'removed_count': 0}
+    removed = 0
+    for entry in list(trash_dir.iterdir()):
+        if entry.is_symlink() or entry.is_file():
+            entry.unlink()
+        elif entry.is_dir():
+            shutil.rmtree(entry)
+        removed += 1
+    return {'removed_count': removed}
 
 
 @dataclass

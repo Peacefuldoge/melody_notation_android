@@ -14,7 +14,8 @@ import wave
 import numpy as np
 
 from .core import KEYS, Note, Score, text_from_score
-from .performance import LENGTHS, pitch_to_note
+from .editing import merge_bar_rests
+from .performance import LENGTHS, VALID_QUANTUMS, pitch_to_note
 
 SAMPLE_RATE = 22050
 MIN_FREQ_HZ = 80.0
@@ -233,7 +234,11 @@ def _quantize_segments_to_score(
     bpm: int,
     numerator: int,
     denominator: int,
+    quantum: float = 0.5,
 ) -> tuple[Score, int, int | None, int | None]:
+    q = float(quantum)
+    if q not in VALID_QUANTUMS:
+        raise ValueError('量化精度仅支持 0.5、0.25 或 0.125 拍')
     score = Score(
         title=title.strip() or '听音识谱草稿',
         key=key.upper() if key.upper() in KEYS else 'C',
@@ -247,10 +252,9 @@ def _quantize_segments_to_score(
         return score, 0, None, None
 
     beat_sec = 60.0 / score.bpm
-    quantum = 0.25  # sixteenth-note grid for clean, readable jianpu
-    bar_ticks = round(score.beats_per_bar / quantum)
-    if bar_ticks <= 0:
-        raise ValueError('不支持的拍号')
+    bar_ticks = round(score.beats_per_bar / q)
+    if bar_ticks <= 0 or abs(bar_ticks * q - score.beats_per_bar) > 1e-7:
+        raise ValueError('不支持的拍号或量化精度组合')
 
     # Shift timeline so the first voiced note starts at t = 0
     origin = segments[0].start_sec
@@ -269,12 +273,12 @@ def _quantize_segments_to_score(
                 (
                     length
                     for length in LENGTHS
-                    if round(length / quantum) <= available
-                    and abs(round(length / quantum) * quantum - length) < 1e-7
+                    if round(length / q) <= available
+                    and abs(round(length / q) * q - length) < 1e-7
                 ),
-                quantum,
+                q,
             )
-            size_ticks = round(size / quantum)
+            size_ticks = round(size / q)
             if midi_pitch is None:
                 score.measures[bar_idx].append(Note(0, beats=size))
             else:
@@ -282,22 +286,24 @@ def _quantize_segments_to_score(
             cursor_ticks += size_ticks
             ticks -= size_ticks
 
+    min_rest_ticks = max(1, round(0.5 / q))
     for seg in segments:
-        begin_tick = max(cursor_ticks, round(((seg.start_sec - origin) / beat_sec) / quantum))
-        end_tick = max(begin_tick + 1, round(((seg.end_sec - origin) / beat_sec) / quantum))
+        begin_tick = max(cursor_ticks, round(((seg.start_sec - origin) / beat_sec) / q))
+        end_tick = max(begin_tick + 1, round(((seg.end_sec - origin) / beat_sec) / q))
         if begin_tick > cursor_ticks:
             append_ticks(None, begin_tick - cursor_ticks)
         dur_ticks = end_tick - begin_tick
         if seg.midi_pitch is not None:
             detected_pitches.append(seg.midi_pitch)
             append_ticks(seg.midi_pitch, dur_ticks)
-        elif dur_ticks >= 2:  # Ignore tiny sub-half-beat breaths
+        elif dur_ticks >= min_rest_ticks:  # Ignore tiny sub-half-beat breaths
             append_ticks(None, dur_ticks)
 
     remainder = cursor_ticks % bar_ticks
     if remainder:
         append_ticks(None, bar_ticks - remainder)
 
+    score.measures = [merge_bar_rests(bar, score.beats_per_bar) for bar in score.measures if bar]
     if not score.measures:
         score.measures = [[Note(0, beats=score.beats_per_bar, token='R')]]
     score.validate(strict=True)
@@ -314,8 +320,12 @@ def transcribe_wav_to_jianpu(
     bpm: int = 120,
     numerator: int = 4,
     denominator: int = 4,
+    quantum: float = 0.5,
 ) -> dict:
     """Transcribe a monophonic WAV recording into editable .jianpu text."""
+    q = float(quantum)
+    if q not in VALID_QUANTUMS:
+        raise ValueError('量化精度仅支持 0.5、0.25 或 0.125 拍')
     samples, sr = _read_wav_mono(wav_path)
     duration_sec = round(len(samples) / float(sr), 3) if sr > 0 else 0.0
     if len(samples) < FRAME_SIZE:
@@ -359,6 +369,7 @@ def transcribe_wav_to_jianpu(
         bpm=bpm,
         numerator=numerator,
         denominator=denominator,
+        quantum=q,
     )
     avg_conf = round(float(np.mean([s.confidence for s in voiced])), 3)
     return {
@@ -374,4 +385,5 @@ def transcribe_wav_to_jianpu(
         'pitch_min': p_min,
         'pitch_max': p_max,
         'confidence': avg_conf,
+        'quantum': q,
     }

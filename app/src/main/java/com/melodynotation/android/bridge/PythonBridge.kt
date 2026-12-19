@@ -82,6 +82,32 @@ object PythonBridge {
     suspend fun deleteProject(projectRoot: String): Result<DeletedProjectResult> =
         callJson("delete_project", projectRoot)
 
+    suspend fun importExternalDocument(
+        projectRoot: String,
+        filename: String,
+        contentText: String,
+    ): Result<CreatedItemResult> =
+        callJson("import_external_document", projectRoot, filename, contentText)
+
+    suspend fun listTrash(storageRoot: String): Result<TrashListResult> =
+        callJson("list_trash", storageRoot)
+
+    suspend fun restoreTrashItem(
+        storageRoot: String,
+        trashName: String,
+        targetProjectRoot: String,
+    ): Result<RestoreTrashResult> =
+        callJson("restore_trash_item", storageRoot, trashName, targetProjectRoot)
+
+    suspend fun deleteTrashItem(
+        storageRoot: String,
+        trashName: String,
+    ): Result<DeleteTrashItemResult> =
+        callJson("delete_trash_item", storageRoot, trashName)
+
+    suspend fun emptyTrash(storageRoot: String): Result<EmptyTrashResult> =
+        callJson("empty_trash", storageRoot)
+
     // =========================================================================
     // 2. Score (.jianpu)
     // =========================================================================
@@ -164,6 +190,18 @@ object PythonBridge {
     suspend fun addScoreBar(sourceText: String): Result<ScoreDocument> =
         callJson("add_score_bar", sourceText)
 
+    suspend fun reflowScore(sourceText: String): Result<ScoreDocument> =
+        callJson("reflow_score", sourceText)
+
+    suspend fun smartAddScoreNote(
+        sourceText: String,
+        degree: Int,
+        octave: Int,
+        beats: Double,
+        accidental: Int,
+    ): Result<ScoreDocument> =
+        callJson("smart_add_score_note", sourceText, degree, octave, beats, accidental)
+
     suspend fun toggleScoreSlur(
         sourceText: String,
         startBar: Int,
@@ -189,6 +227,13 @@ object PythonBridge {
         denominator: Int,
     ): Result<ScoreDocument> =
         callJson("update_score_meta", sourceText, title, key, bpm, numerator, denominator)
+
+    suspend fun setScoreKeyChange(
+        sourceText: String,
+        bar: Int,
+        newKey: String,
+    ): Result<ScoreDocument> =
+        callJson("set_score_key_change", sourceText, bar, newKey)
 
     suspend fun listInstruments(): Result<InstrumentCatalog> =
         callJson("list_instruments")
@@ -377,8 +422,9 @@ object PythonBridge {
     suspend fun startRecording(
         sessionId: String,
         sourceText: String,
+        quantum: Double = 0.5,
     ): Result<RecordingStartResult> =
-        callJson("start_recording", sessionId, sourceText)
+        callJson("start_recording", sessionId, sourceText, quantum)
 
     suspend fun recordNoteOn(
         sessionId: String,
@@ -416,8 +462,17 @@ object PythonBridge {
         bpm: Int,
         numerator: Int,
         denominator: Int,
+        quantum: Double = 0.5,
     ): Result<AudioTranscribeResult> =
-        callJson("transcribe_audio_to_jianpu", wavPath, title, key, bpm, numerator, denominator)
+        callJson("transcribe_audio_to_jianpu", wavPath, title, key, bpm, numerator, denominator, quantum)
+
+    suspend fun transcribeImageToJianpu(
+        imagePath: String,
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+    ): Result<ImageTranscribeResult> =
+        callJson("transcribe_image_to_jianpu", imagePath, apiKey, baseUrl, model)
 
     // =========================================================================
     // 7. Harmony & Help

@@ -74,6 +74,13 @@ import com.melodynotation.android.bridge.InstrumentInfo
 import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.viewmodel.PianoPanelActions
 import com.melodynotation.android.viewmodel.PianoPanelState
+import kotlin.math.abs
+
+private val RECORDING_QUANTUM_OPTIONS: List<Pair<String, Double>> = listOf(
+    "1/2拍" to 0.5,
+    "1/4拍" to 0.25,
+    "1/8拍" to 0.125,
+)
 
 private val FALLBACK_KEYBOARD_INSTRUMENTS = listOf(
     InstrumentInfo("piano", "钢琴 Piano", 0),
@@ -390,6 +397,57 @@ fun PianoKeyboardPanel(
                                 tint = palette.secondary,
                                 modifier = Modifier.size(14.dp),
                             )
+                        }
+
+                        // Recording quantization grid selector (1/2, 1/4, 1/8 beat; disabled while recording)
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.surface)
+                                .border(1.dp, palette.line, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "量化",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondary,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            RECORDING_QUANTUM_OPTIONS.forEach { (label, quantumVal) ->
+                                val selected = abs(state.recordingQuantum - quantumVal) < 1e-4
+                                val enabled = !state.isRecording
+                                Box(
+                                    modifier = Modifier
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            when {
+                                                selected && enabled -> palette.accent
+                                                selected -> palette.accent.copy(alpha = 0.5f)
+                                                else -> Color.Transparent
+                                            },
+                                        )
+                                        .clickable(enabled = enabled) {
+                                            actions.onChangeRecordingQuantum(quantumVal)
+                                        }
+                                        .padding(horizontal = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = when {
+                                            selected -> palette.onAccent
+                                            enabled -> palette.ink
+                                            else -> palette.secondary.copy(alpha = 0.55f)
+                                        },
+                                    )
+                                }
+                            }
                         }
 
                         // Record / Stop button

@@ -1,6 +1,8 @@
 package com.melodynotation.android.viewmodel
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melodynotation.android.audio.AndroidMidiInputManager
@@ -15,13 +17,18 @@ import com.melodynotation.android.bridge.DrumDocument
 import com.melodynotation.android.bridge.DrumKitInfo
 import com.melodynotation.android.bridge.DrumVoiceInfo
 import com.melodynotation.android.bridge.HarmonyTopic
+import com.melodynotation.android.bridge.ImageTranscribeResult
 import com.melodynotation.android.bridge.InstrumentInfo
 import com.melodynotation.android.bridge.ProjectInfo
 import com.melodynotation.android.bridge.PythonBridge
 import com.melodynotation.android.bridge.ScoreDocument
+import com.melodynotation.android.bridge.TrashItemModel
 import com.melodynotation.android.bridge.TreeNode
 import com.melodynotation.android.ui.theme.MelodyThemeDefaults
 import com.melodynotation.android.ui.theme.MelodyThemeId
+import com.melodynotation.android.ui.theme.UiLanguage
+import com.melodynotation.android.ui.theme.VisionConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +41,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -71,6 +79,12 @@ data class ShareFileEvent(
     val chooserTitle: String,
 )
 
+data class SaveToDeviceEvent(
+    val suggestedName: String,
+    val mimeType: String,
+    val sourceFilePath: String,
+)
+
 data class HarmonyReaderState(
     val topics: List<HarmonyTopic> = emptyList(),
     val selectedTopicId: String? = null,
@@ -88,10 +102,20 @@ data class AudioTranscribeUiState(
     val errorMessage: String? = null,
 )
 
+data class ImageTranscribeUiState(
+    val selectedImagePath: String? = null,
+    val selectedImageName: String? = null,
+    val isProcessing: Boolean = false,
+    val lastResult: ImageTranscribeResult? = null,
+    val errorMessage: String? = null,
+)
+
 data class WorkspaceUiState(
     val isInitializing: Boolean = true,
     val themeId: MelodyThemeId = MelodyThemeId.LIGHT,
-    val defaultBarsPerRow: Int = 3,
+    val language: UiLanguage = UiLanguage.ZH,
+    val defaultBarsPerRow: Int = 0,
+    val visionConfig: VisionConfig = VisionConfig(),
     val projects: List<ProjectInfo> = emptyList(),
     val activeProject: ProjectInfo? = null,
     val treeItems: List<TreeNode> = emptyList(),
@@ -108,8 +132,12 @@ data class WorkspaceUiState(
     val midiStatus: MidiInputStatus = MidiInputStatus(),
     val showHelpSheet: Boolean = false,
     val showSettingsDialog: Boolean = false,
+    val showTrashDialog: Boolean = false,
+    val trashItems: List<TrashItemModel> = emptyList(),
+    val isLoadingTrash: Boolean = false,
     val showAudioTranscribeSheet: Boolean = false,
     val audioTranscribeState: AudioTranscribeUiState = AudioTranscribeUiState(),
+    val imageTranscribeState: ImageTranscribeUiState = ImageTranscribeUiState(),
     val harmonyState: HarmonyReaderState = HarmonyReaderState(),
     val statusMessage: String? = null,
 ) {
@@ -179,7 +207,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val _uiState = MutableStateFlow(
         WorkspaceUiState(
             themeId = MelodyThemeDefaults.loadTheme(appContext),
+            language = MelodyThemeDefaults.loadLanguage(appContext),
             defaultBarsPerRow = MelodyThemeDefaults.loadBarsPerRow(appContext),
+            visionConfig = MelodyThemeDefaults.loadVisionConfig(appContext),
         )
     )
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
@@ -197,6 +227,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val shareEvents: SharedFlow<ShareFileEvent> = _shareEvents.asSharedFlow()
+
+    private val _saveToDeviceEvents = MutableSharedFlow<SaveToDeviceEvent>(
+        replay = 0,
+        extraBufferCapacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val saveToDeviceEvents: SharedFlow<SaveToDeviceEvent> = _saveToDeviceEvents.asSharedFlow()
 
     private val renderJobs = mutableMapOf<String, Job>()
     private val mutationMutex = Mutex()
@@ -351,9 +388,206 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setDefaultBarsPerRow(barsPerRow: Int) {
-        val clamped = barsPerRow.coerceIn(1, 8)
+        val clamped = barsPerRow.coerceIn(0, 8)
         MelodyThemeDefaults.saveBarsPerRow(appContext, clamped)
         _uiState.update { it.copy(defaultBarsPerRow = clamped) }
+    }
+
+    fun setLanguage(language: UiLanguage) {
+        MelodyThemeDefaults.saveLanguage(appContext, language)
+        _uiState.update { it.copy(language = language) }
+    }
+
+    fun updateVisionConfig(config: VisionConfig) {
+        MelodyThemeDefaults.saveVisionConfig(appContext, config)
+        val reloaded = MelodyThemeDefaults.loadVisionConfig(appContext)
+        _uiState.update { it.copy(visionConfig = reloaded) }
+    }
+
+    // =========================================================================
+    // Trash Management (.trash/)
+    // =========================================================================
+
+    fun openTrashDialog() {
+        _uiState.update { it.copy(showTrashDialog = true, showSettingsDialog = false) }
+        refreshTrash()
+    }
+
+    fun closeTrashDialog() {
+        _uiState.update { it.copy(showTrashDialog = false) }
+    }
+
+    fun refreshTrash() {
+        _uiState.update { it.copy(isLoadingTrash = true) }
+        viewModelScope.launch {
+            PythonBridge.listTrash(projectsRoot.absolutePath)
+                .onSuccess { res ->
+                    _uiState.update { it.copy(trashItems = res.items, isLoadingTrash = false) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoadingTrash = false) }
+                    notify("读取回收站失败：${err.message}")
+                }
+        }
+    }
+
+    fun restoreTrashItem(item: TrashItemModel) {
+        val targetProject = _uiState.value.activeProject?.path ?: ""
+        viewModelScope.launch {
+            PythonBridge.restoreTrashItem(projectsRoot.absolutePath, item.trashName, targetProject)
+                .onSuccess { restored ->
+                    refreshTrash()
+                    refreshProjectsListOnly()
+                    if (targetProject.isNotBlank()) {
+                        loadProjectTreeAndAutoOpen(targetProject, autoOpenFirst = false)
+                    }
+                    notify("已还原：${restored.name}")
+                }
+                .onFailure { err ->
+                    notify("还原失败：${err.message}")
+                }
+        }
+    }
+
+    fun deleteTrashItem(item: TrashItemModel) {
+        viewModelScope.launch {
+            PythonBridge.deleteTrashItem(projectsRoot.absolutePath, item.trashName)
+                .onSuccess {
+                    refreshTrash()
+                    notify("已永久删除：${item.originalName}")
+                }
+                .onFailure { err ->
+                    notify("永久删除失败：${err.message}")
+                }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            PythonBridge.emptyTrash(projectsRoot.absolutePath)
+                .onSuccess { res ->
+                    _uiState.update { it.copy(trashItems = emptyList()) }
+                    notify("已清空回收站（共删除 ${res.removedCount} 项）")
+                }
+                .onFailure { err ->
+                    notify("清空回收站失败：${err.message}")
+                }
+        }
+    }
+
+    // =========================================================================
+    // External File Import & Local Device Save (Android SAF)
+    // =========================================================================
+
+    fun importDocumentFromUri(uri: Uri) {
+        val projectRoot = _uiState.value.activeProject?.path
+        if (projectRoot == null) {
+            notify("请先打开或创建一个项目")
+            return
+        }
+        viewModelScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = resolveUriDisplayName(uri) ?: "imported.jianpu"
+                    val text = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: throw IllegalStateException("无法读取所选文件内容")
+                    fileName to text
+                }
+            }
+            readResult.onSuccess { (fileName, contentText) ->
+                PythonBridge.importExternalDocument(projectRoot, fileName, contentText)
+                    .onSuccess { created ->
+                        refreshProjectsListOnly()
+                        loadProjectTreeAndAutoOpen(projectRoot, autoOpenFirst = false)
+                        openDocument(
+                            TreeNode(
+                                relativePath = created.relativePath,
+                                name = created.name,
+                                kind = created.kind,
+                                fullPath = created.fullPath,
+                            )
+                        )
+                        notify("已导入文件：${created.name}")
+                    }
+                    .onFailure { err ->
+                        notify("导入失败：${err.message}")
+                    }
+            }.onFailure { err ->
+                notify("读取外部文件失败：${err.message}")
+            }
+        }
+    }
+
+    fun saveActiveCopyToDevice() {
+        val tab = _uiState.value.activeTab
+        if (tab == null) {
+            notify("请先打开一个音乐文件")
+            return
+        }
+        val payload = currentPayloadFor(tab) ?: return
+        viewModelScope.launch {
+            val writeRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tempFile = File(exportCacheDir, "copy_${tab.name}")
+                    tempFile.writeText(payload, Charsets.UTF_8)
+                    tempFile
+                }
+            }
+            writeRes.onSuccess { tempFile ->
+                val mime = when (tab.kind) {
+                    "drum", "mtrack" -> "application/json"
+                    else -> "text/plain"
+                }
+                _saveToDeviceEvents.tryEmit(
+                    SaveToDeviceEvent(
+                        suggestedName = tab.name,
+                        mimeType = mime,
+                        sourceFilePath = tempFile.absolutePath,
+                    )
+                )
+            }.onFailure { err ->
+                notify("准备另存为文件失败：${err.message}")
+            }
+        }
+    }
+
+    fun writeFileToUri(sourceFilePath: String, targetUri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val src = File(sourceFilePath)
+                    require(src.isFile) { "源文件不存在" }
+                    val out = appContext.contentResolver.openOutputStream(targetUri)
+                        ?: throw IllegalStateException("无法打开目标保存位置")
+                    out.use { output ->
+                        src.inputStream().use { input -> input.copyTo(output) }
+                    }
+                    resolveUriDisplayName(targetUri) ?: src.name
+                }
+            }
+            result.onSuccess { savedName ->
+                notify("已保存到本地：$savedName")
+            }.onFailure { err ->
+                notify("保存到本地失败：${err.message}")
+            }
+        }
+    }
+
+    private fun resolveUriDisplayName(uri: Uri): String? {
+        return try {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                } ?: uri.lastPathSegment?.substringAfterLast('/')
+        } catch (_: Exception) {
+            uri.lastPathSegment?.substringAfterLast('/')
+        }
     }
 
     // =========================================================================
@@ -381,6 +615,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 showAudioTranscribeSheet = true,
                 audioTranscribeState = AudioTranscribeUiState(),
+                imageTranscribeState = ImageTranscribeUiState(),
             )
         }
         startObservingMicRecorder()
@@ -392,8 +627,149 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 showAudioTranscribeSheet = false,
                 audioTranscribeState = AudioTranscribeUiState(),
+                imageTranscribeState = ImageTranscribeUiState(),
             )
         }
+    }
+
+    fun onVisionImageSelected(uri: Uri) {
+        viewModelScope.launch {
+            val copyResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = resolveUriDisplayName(uri) ?: "score_image.png"
+                    val ext = displayName.substringAfterLast('.', "png")
+                        .lowercase()
+                        .takeIf { it in setOf("png", "jpg", "jpeg", "webp", "gif") }
+                        ?: "png"
+                    val dst = File(previewCacheDir, "vision_omr_input_${System.currentTimeMillis()}.$ext")
+                    val input = appContext.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("无法读取所选图片")
+                    input.use { stream ->
+                        dst.outputStream().use { out -> stream.copyTo(out) }
+                    }
+                    dst.absolutePath to displayName
+                }
+            }
+            copyResult.onSuccess { (path, name) ->
+                _uiState.update {
+                    it.copy(
+                        imageTranscribeState = ImageTranscribeUiState(
+                            selectedImagePath = path,
+                            selectedImageName = name,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        imageTranscribeState = it.imageTranscribeState.copy(
+                            errorMessage = "读取图片失败：${err.message}",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun runImageTranscription() {
+        val state = _uiState.value
+        val imagePath = state.imageTranscribeState.selectedImagePath
+        val config = state.visionConfig
+        if (imagePath.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(imageTranscribeState = it.imageTranscribeState.copy(errorMessage = "请先选择一张乐谱图片"))
+            }
+            return
+        }
+        if (!config.isConfigured) {
+            _uiState.update {
+                it.copy(imageTranscribeState = it.imageTranscribeState.copy(errorMessage = "请先在设置中配置视觉 API Key"))
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                imageTranscribeState = it.imageTranscribeState.copy(
+                    isProcessing = true,
+                    errorMessage = null,
+                    lastResult = null,
+                )
+            )
+        }
+        viewModelScope.launch {
+            PythonBridge.transcribeImageToJianpu(
+                imagePath = imagePath,
+                apiKey = config.apiKey,
+                baseUrl = config.baseUrl,
+                model = config.model,
+            ).onSuccess { result ->
+                _uiState.update {
+                    it.copy(
+                        imageTranscribeState = it.imageTranscribeState.copy(
+                            isProcessing = false,
+                            lastResult = result,
+                            errorMessage = null,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        imageTranscribeState = it.imageTranscribeState.copy(
+                            isProcessing = false,
+                            errorMessage = err.message ?: "图片识谱失败",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearImageTranscribeResult() {
+        _uiState.update {
+            it.copy(
+                imageTranscribeState = it.imageTranscribeState.copy(
+                    lastResult = null,
+                    errorMessage = null,
+                )
+            )
+        }
+    }
+
+    fun applyImageTranscribedAsNewScore() {
+        val result = _uiState.value.imageTranscribeState.lastResult ?: return
+        val project = _uiState.value.activeProject ?: return
+        val baseTitle = result.title.trim().ifBlank {
+            "图片识谱_${java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date())}"
+        }
+        val fileName = "$baseTitle.jianpu"
+        viewModelScope.launch {
+            PythonBridge.importExternalDocument(project.path, fileName, result.sourceText)
+                .onSuccess { created ->
+                    refreshProjectsListOnly()
+                    loadProjectTreeAndAutoOpen(project.path, autoOpenFirst = false)
+                    openDocument(
+                        TreeNode(
+                            relativePath = created.relativePath,
+                            name = created.name,
+                            kind = "jianpu",
+                            fullPath = created.fullPath,
+                        )
+                    )
+                    closeAudioTranscribeSheet()
+                    notify("已生成图片识谱草稿：${created.name}（${result.noteCount} 音符）")
+                }
+                .onFailure { notify("保存图片识谱草稿失败：${it.message}") }
+        }
+    }
+
+    fun applyImageTranscribedToActiveScore() {
+        val result = _uiState.value.imageTranscribeState.lastResult ?: return
+        val active = _uiState.value.activeTab ?: return
+        if (active.kind != "jianpu") return
+        scoreActionsFor(active.filePath).onApplySourceText(result.sourceText)
+        closeAudioTranscribeSheet()
+        notify("已将图片识谱结果写入当前简谱（可撤销）")
     }
 
     fun clearAudioTranscribeResult() {
@@ -462,6 +838,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         bpm: Int,
         numerator: Int,
         denominator: Int,
+        quantum: Double = 0.5,
     ) {
         viewModelScope.launch {
             _uiState.update {
@@ -495,6 +872,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 bpm = bpm,
                 numerator = numerator,
                 denominator = denominator,
+                quantum = quantum,
             ).onSuccess { result ->
                 _uiState.update {
                     it.copy(
@@ -1286,6 +1664,53 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         },
+        onReflowMeasures = {
+            viewModelScope.launch {
+                mutationMutex.withLock {
+                    val src = _uiState.value.openTabs
+                        .firstOrNull { it.filePath == filePath }
+                        ?.scoreState?.document?.sourceText ?: return@withLock
+                    PythonBridge.reflowScore(src)
+                        .onSuccess { updated ->
+                            commitScoreMutation(
+                                filePath = filePath,
+                                newDoc = updated,
+                                selectedBar = null,
+                                selectedNote = null,
+                                clearSlurAnchor = true,
+                            )
+                            notify("已整理小节并补齐拍数（可撤销）")
+                        }
+                        .onFailure { notify("整理小节失败：${it.message}") }
+                }
+            }
+        },
+        onSmartAddNote = { degree, octave, beats, accidental ->
+            viewModelScope.launch {
+                mutationMutex.withLock {
+                    val src = _uiState.value.openTabs
+                        .firstOrNull { it.filePath == filePath }
+                        ?.scoreState?.document?.sourceText ?: return@withLock
+                    PythonBridge.smartAddScoreNote(src, degree, octave, beats, accidental)
+                        .onSuccess { updated ->
+                            val insBar = updated.insertedBar
+                            val insIdx = updated.insertedIndex
+                            commitScoreMutation(
+                                filePath = filePath,
+                                newDoc = updated,
+                                selectedBar = insBar,
+                                selectedNote = insIdx,
+                            )
+                            if (insBar != null && insIdx != null) {
+                                updated.findNote(insBar, insIdx)?.midiPitch?.let { pitch ->
+                                    liveAudioEngine.playNote(pitch, _uiState.value.playbackInstrument, 95)
+                                }
+                            }
+                        }
+                        .onFailure { notify("添加音符失败：${it.message}") }
+                }
+            }
+        },
         onSetSlurAnchor = { anchor ->
             updateTab(filePath) { t ->
                 t.copy(scoreState = t.scoreState?.copy(slurAnchor = anchor))
@@ -1350,8 +1775,31 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         },
+        onSetKeyChange = { bar, newKey ->
+            viewModelScope.launch {
+                mutationMutex.withLock {
+                    val tab = _uiState.value.openTabs.firstOrNull { it.filePath == filePath } ?: return@withLock
+                    val scoreState = tab.scoreState ?: return@withLock
+                    PythonBridge.setScoreKeyChange(scoreState.document.sourceText, bar, newKey)
+                        .onSuccess { updated ->
+                            commitScoreMutation(
+                                filePath = filePath,
+                                newDoc = updated,
+                                selectedBar = scoreState.selectedBar,
+                                selectedNote = scoreState.selectedNote,
+                            )
+                            val label = newKey.trim()
+                            notify(
+                                if (label.isEmpty()) "已清除第 ${bar} 小节转调"
+                                else "已设置第 ${bar} 小节转调 1=$label"
+                            )
+                        }
+                        .onFailure { notify("设置转调失败：${it.message}") }
+                }
+            }
+        },
         onChangeBarsPerRow = { bars ->
-            val clamped = bars.coerceIn(1, 8)
+            val clamped = bars.coerceIn(0, 8)
             updateTab(filePath) { t ->
                 t.copy(scoreState = t.scoreState?.copy(barsPerRow = clamped))
             }
@@ -1426,6 +1874,20 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                 startOctave = clamped,
                                 heldPitches = emptySet(),
                             )
+                        )
+                    )
+                }
+            },
+            onChangeRecordingQuantum = { quantum ->
+                val valid = when (quantum) {
+                    0.5, 0.25, 0.125 -> quantum
+                    else -> 0.5
+                }
+                updateTab(filePath) { t ->
+                    val s = t.scoreState ?: return@updateTab t
+                    t.copy(
+                        scoreState = s.copy(
+                            pianoState = s.pianoState.copy(recordingQuantum = valid)
                         )
                     )
                 }
@@ -1530,8 +1992,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         lastRecordedSessionId = sessionId
         lastRecordedTabPath = filePath
 
+        val quantum = scoreState.pianoState.recordingQuantum
         viewModelScope.launch {
-            PythonBridge.startRecording(sessionId, scoreState.document.sourceText).onSuccess {
+            PythonBridge.startRecording(sessionId, scoreState.document.sourceText, quantum).onSuccess {
                 updateTab(filePath) { t ->
                     val s = t.scoreState ?: return@updateTab t
                     t.copy(
@@ -2105,7 +2568,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     // Export & Share Sheet
     // =========================================================================
 
-    fun exportActiveDocument(format: String) {
+    fun exportActiveDocument(format: String, saveToDevice: Boolean = false) {
         val tab = _uiState.value.activeTab
         if (tab == null) {
             notify("请先打开一个音乐文件再导出")
@@ -2140,14 +2603,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     "png" -> "image/png"
                     else -> "*/*"
                 }
-                notify("导出成功：${outFile.name}")
-                _shareEvents.tryEmit(
-                    ShareFileEvent(
-                        filePath = res.outputPath,
-                        mimeType = mime,
-                        chooserTitle = "分享导出文件 (${ext.uppercase()})",
+                if (saveToDevice) {
+                    _saveToDeviceEvents.tryEmit(
+                        SaveToDeviceEvent(
+                            suggestedName = outFile.name,
+                            mimeType = mime,
+                            sourceFilePath = res.outputPath,
+                        )
                     )
-                )
+                } else {
+                    notify("导出成功：${outFile.name}")
+                    _shareEvents.tryEmit(
+                        ShareFileEvent(
+                            filePath = res.outputPath,
+                            mimeType = mime,
+                            chooserTitle = "分享导出文件 (${ext.uppercase()})",
+                        )
+                    )
+                }
             }.onFailure { err ->
                 notify("导出失败：${err.message}")
             }

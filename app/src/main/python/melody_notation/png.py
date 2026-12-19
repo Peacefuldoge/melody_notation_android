@@ -1,12 +1,13 @@
 """Editable, hit-testable jianpu renderer shared by PNG export and Android UI.
 
 All coordinates are in the original PIL image; UI scales the image and hitboxes together.
-Android system fonts are searched first, followed by desktop fallbacks.
+Android system fonts are discovered dynamically across /system/fonts, /system_ext/fonts,
+and /product/fonts, followed by desktop fallbacks.
 """
 from __future__ import annotations
 
 from functools import lru_cache
-from math import sin, pi
+from math import floor, pi, sin, sqrt
 from pathlib import Path
 import os
 from PIL import Image, ImageDraw, ImageFont
@@ -68,7 +69,10 @@ def _font(size: int):
         candidates.append(custom)
     # Check explicit CJK fonts first, then dynamically discovered Android CJK fonts,
     # then non-CJK fallbacks like Roboto/DejaVu.
-    cjk_explicit = [p for p in FONTS if any(h in p.lower() for h in _CJK_FONT_HINTS) or p.endswith(('msyh.ttc', 'simhei.ttf'))]
+    cjk_explicit = [
+        p for p in FONTS
+        if any(h in p.lower() for h in _CJK_FONT_HINTS) or p.endswith(('msyh.ttc', 'simhei.ttf'))
+    ]
     candidates.extend(cjk_explicit)
     candidates.extend(_discover_cjk_font_paths())
     candidates.extend(p for p in FONTS if p not in cjk_explicit)
@@ -137,27 +141,68 @@ def _curve(draw, p0, p1, color='#54547a', width=3):
     draw.line(xy, fill=color, width=width, joint='curve')
 
 
+def _note_spacing_weight(beats: float) -> float:
+    return max(0.75, sqrt(max(0.125, float(beats))))
+
+
+def _bar_min_width(bar) -> float:
+    if not bar:
+        return 215.0
+    weight_sum = sum(_note_spacing_weight(n.beats) for n in bar)
+    return max(215.0, 36.0 + 62.0 * max(float(len(bar)), weight_sum))
+
+
 def score_measure_layout(score: Score, bars_per_row: int, width: int,
                          margin: int = 68) -> tuple[list[tuple[int, float, float]], int, int]:
-    """Lay out exactly ``bars_per_row`` measures on each full score system."""
-    if not 1 <= bars_per_row <= 8:
-        raise ValueError('bars_per_row should be 1..8')
-    widths = [max(215.0, 36.0 + 62.0 * len(bar)) for bar in score.measures]
-    systems = [list(range(start, min(start + bars_per_row, len(widths))))
-               for start in range(0, len(widths), bars_per_row)]
-    inside = max(float(width - 2 * margin),
-                 max((sum(widths[i] for i in system) for system in systems),
-                     default=0.0))
+    """Lay out measures per row.
+
+    ``bars_per_row == 0`` enables density-based Auto Wrap (up to 4 bars/row
+    within ``width``, wrapping earlier when bars are dense).
+    ``1..8`` lays out an explicit fixed number of measures on each full system.
+    """
+    if not 0 <= bars_per_row <= 8:
+        raise ValueError('bars_per_row should be 0..8')
+    widths = [_bar_min_width(bar) for bar in score.measures]
+    target_inside = float(width - 2 * margin)
+
+    if bars_per_row == 0:
+        max_auto_bars = 4
+        systems: list[list[int]] = []
+        current: list[int] = []
+        current_used = 0.0
+        for idx, bar_w in enumerate(widths):
+            if current and (len(current) >= max_auto_bars or current_used + bar_w > target_inside):
+                systems.append(current)
+                current = [idx]
+                current_used = bar_w
+            else:
+                current.append(idx)
+                current_used += bar_w
+        if current:
+            systems.append(current)
+    else:
+        systems = [
+            list(range(start, min(start + bars_per_row, len(widths))))
+            for start in range(0, len(widths), bars_per_row)
+        ]
+
+    inside = max(
+        target_inside,
+        max((sum(widths[i] for i in system) for system in systems), default=0.0),
+    )
     render_width = int(round(inside + 2 * margin))
     positions: list[tuple[int, float, float]] = [(0, 0.0, 0.0)] * len(widths)
+    row_cap = 4 if bars_per_row == 0 else bars_per_row
+
     for row_no, system in enumerate(systems):
         used = sum(widths[i] for i in system)
-        if len(system) == bars_per_row or len(systems) == 1:
+        is_last = row_no == len(systems) - 1
+        if not is_last or len(system) >= row_cap or len(systems) == 1:
             available = inside
         else:
-            available = min(inside, max(used, inside * len(system) / bars_per_row))
+            available = min(inside, max(used, inside * len(system) / row_cap))
         extra = max(0.0, available - used)
-        weights = [max(1, len(score.measures[i])) for i in system]
+        weights = [max(1.0, sum(_note_spacing_weight(n.beats) for n in score.measures[i])) for i in system]
         weight_total = sum(weights)
         x = float(margin)
         for k, index in enumerate(system):
@@ -183,8 +228,8 @@ def render_score(score: Score, bars_per_row: int = 3, selected: tuple[int, int] 
     if theme not in SCORE_THEMES:
         raise ValueError(f'Unknown score theme: {theme!r}')
     colors = SCORE_THEMES[theme]
-    if not 1 <= bars_per_row <= 8:
-        raise ValueError('bars_per_row should be 1..8')
+    if not 0 <= bars_per_row <= 8:
+        raise ValueError('bars_per_row should be 0..8')
     if width < 800:
         raise ValueError('width must be >= 800')
     margin = 68
@@ -201,6 +246,12 @@ def render_score(score: Score, bars_per_row: int = 3, selected: tuple[int, int] 
     hitboxes = []
     locs = {}
     invalid_bars = set()
+    ornament_symbols = {
+        'tr': 'tr', 'mordent': 'm', 'lower_mordent': 'm-',
+        'turn': '~', 'staccato': '·', 'accent': '>',
+        'tenuto': '-', 'tremolo': '///',
+    }
+
     for mi, bar in enumerate(score.measures):
         if bar and abs(sum(n.beats for n in bar) - score.beats_per_bar) > 1e-5:
             invalid_bars.add(mi + 1)
@@ -214,20 +265,46 @@ def render_score(score: Score, bars_per_row: int = 3, selected: tuple[int, int] 
             draw.rounded_rectangle((left + 4, top + 16, right - 4, top + 154), radius=10, fill=colors['invalid_fill'])
         draw.line((left, top + 27, left, top + 147), fill=colors['barline'], width=2)
         draw.line((right, top + 27, right, top + 147), fill=colors['barline'], width=2)
-        total = max(1, len(bar))
-        step = (cw - 36) / total
+
+        usable = max(32.0, cw - 36.0)
+        weights = [_note_spacing_weight(n.beats) for n in bar]
+        total_weight = sum(weights) if weights else 1.0
+        slot_cursor = left + 18.0
+        beat_cursor = 0.0
+        beam_entries: list[tuple[float, float, float, int]] = []
+
         for ni, n in enumerate(bar, 1):
-            cx = left + 18 + step * (ni - .5)
-            boxw = max(32, min(52, step * .89))
-            bounds = (cx - boxw * .5, top + 29, cx + boxw * .5, top + 149)
+            slot_w = usable * (weights[ni - 1] / total_weight)
+            slot_left = slot_cursor
+            slot_right = slot_cursor + slot_w
+            slot_cursor = slot_right
+
+            beats = n.beats
+            dash_count = (
+                int(round(beats)) - 1
+                if beats >= 2.0 and abs(beats - round(beats)) < 1e-5
+                else 0
+            )
+            dash_xs: list[float] = []
+            if dash_count > 0:
+                cols = 1 + dash_count
+                sub_w = slot_w / cols
+                cx = slot_left + sub_w * 0.5
+                dash_xs = [slot_left + sub_w * (d + 0.5) for d in range(1, cols)]
+                x0 = max(slot_left + 1.0, cx - 26.0)
+                x1 = min(slot_right - 1.0, dash_xs[-1] + 18.0)
+            else:
+                cx = slot_left + slot_w * 0.5
+                boxw = max(24.0, min(52.0, slot_w * 0.88))
+                x0 = max(slot_left + 1.0, cx - boxw * 0.5)
+                x1 = min(slot_right - 1.0, cx + boxw * 0.5)
+            bounds = (x0, top + 29, x1, top + 149)
+
             if selected == (mi + 1, ni):
-                draw.rounded_rectangle((bounds[0] - 3, bounds[1] - 4, bounds[2] + 3, bounds[3] + 4),
-                                       radius=8, fill=colors['selected_fill'], outline=colors['selected_line'], width=3)
-            ornament_symbols = {
-                'tr': 'tr', 'mordent': 'm', 'lower_mordent': 'm-',
-                'turn': '~', 'staccato': '·', 'accent': '>',
-                'tenuto': '-', 'tremolo': '///',
-            }
+                draw.rounded_rectangle(
+                    (bounds[0] - 2, bounds[1] - 4, bounds[2] + 2, bounds[3] + 4),
+                    radius=8, fill=colors['selected_fill'], outline=colors['selected_line'], width=3,
+                )
             if n.ornament:
                 draw.text((cx + 19, top + 12), ornament_symbols.get(n.ornament, n.ornament),
                           font=small, anchor='lt', fill=colors['ornament'])
@@ -243,18 +320,46 @@ def render_score(score: Score, bars_per_row: int = 3, selected: tuple[int, int] 
             elif n.octave < 0:
                 for y in _low_octave_dots(n.octave):
                     draw.ellipse((cx - 3, top + y - 3, cx + 3, top + y + 3), fill=colors['octave'])
-            beats = n.beats
-            for y in _duration_lines(beats):
-                draw.line((cx - 13, top + y, cx + 13, top + y), fill=colors['ink'], width=2)
+
             if beats in (.375, .75, 1.5, 1.75, .875):
                 draw.ellipse((cx + 17, top + 66, cx + 23, top + 72), fill=colors['ink'])
-            if beats >= 2:
-                draw.text((cx + 19, top + 77), f'×{beats:g}', font=small, fill=colors['muted'])
+            if dash_xs:
+                dash_half = max(5.0, min(9.0, (slot_w / (1 + dash_count)) * 0.24))
+                for dx in dash_xs:
+                    draw.line((dx - dash_half, top + 66, dx + dash_half, top + 66), fill=colors['ink'], width=3)
+
+            u_count = len(_duration_lines(beats))
+            beam_entries.append((cx, beat_cursor, beat_cursor + beats, u_count))
+            beat_cursor += beats
+
             locs[(mi + 1, ni)] = (cx, top + 18, row)
             hitboxes.append((mi + 1, ni, bounds))
+
+        # Beat-group beaming: draw per-note underlines and connect adjacent <1 beat
+        # notes sharing the same integer beat group, leaving clear beat-boundary gaps.
+        for idx_in_bar, (cx_i, b_start, b_end, u_count) in enumerate(beam_entries):
+            for lvl in range(u_count):
+                y = top + 92 + 7 * lvl
+                draw.line((cx_i - 13, y, cx_i + 13, y), fill=colors['ink'], width=2)
+            if idx_in_bar > 0:
+                prev_cx, prev_start, prev_end, prev_u = beam_entries[idx_in_bar - 1]
+                prev_group = int(floor(prev_start + 1e-6))
+                curr_group = int(floor(b_start + 1e-6))
+                same_beat = (
+                    prev_group == curr_group
+                    and prev_end <= prev_group + 1.0 + 1e-6
+                    and b_end <= curr_group + 1.0 + 1e-6
+                )
+                shared = min(prev_u, u_count)
+                if same_beat and shared > 0:
+                    for lvl in range(shared):
+                        y = top + 92 + 7 * lvl
+                        draw.line((prev_cx - 13, y, cx_i + 13, y), fill=colors['ink'], width=2)
+
         draw.text((right - 10, top + 172), f'{mi + 1}', font=small, anchor='ra', fill=colors['bar_number'])
         if mi + 1 in invalid_bars:
             draw.text((left + 9, top + 173), '节拍不匹配', font=small, fill=colors['invalid_ink'])
+
     slur_start = None
     for pos in locs:
         n = score.measures[pos[0] - 1][pos[1] - 1]

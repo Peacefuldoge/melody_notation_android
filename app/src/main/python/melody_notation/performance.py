@@ -13,11 +13,13 @@ from time import perf_counter
 from typing import Callable
 
 from .core import KEYS, SCALE, Note, Score
+from .editing import merge_bar_rests
 from .midi import INSTRUMENTS
 from .smf import MidiNote, MidiTrack, SimpleMidiFile
 
 # These lengths can be rendered by text_from_score without extensions.
 LENGTHS = (4.0, 3.0, 2.0, 1.75, 1.5, 1.0, .875, .75, .5, .375, .25, .125)
+VALID_QUANTUMS = (0.5, 0.25, 0.125)
 DEFAULT_KEYS = {
     'A': 60, 'W': 61, 'S': 62, 'E': 63, 'D': 64, 'F': 65, 'T': 66,
     'G': 67, 'Y': 68, 'H': 69, 'U': 70, 'J': 71, 'K': 72, 'O': 73,
@@ -81,10 +83,11 @@ class PerformanceSession:
 
     def __init__(self, base: Score, *, quantum: float = .25,
                  clock: Callable[[], float] = perf_counter):
-        if quantum != .25:
-            raise ValueError('Current notation engine supports 1/4-beat recording grid')
+        q = float(quantum)
+        if q not in VALID_QUANTUMS:
+            raise ValueError('Recording grid quantum must be 0.5, 0.25 or 0.125 beats')
         self.base = deepcopy(base)
-        self.quantum = quantum
+        self.quantum = q
         self.clock = clock
         self.origin = None
         self.active: dict[tuple[str, int], tuple[int, float]] = {}
@@ -204,6 +207,8 @@ class PerformanceSession:
         remainder = cursor_ticks % bar_ticks
         if remainder:
             insert(None, bar_ticks - remainder)
+        for bi in range(start_bar, len(score.measures)):
+            score.measures[bi] = merge_bar_rests(score.measures[bi], bar_size)
         score.validate(strict=True)
         return score
 

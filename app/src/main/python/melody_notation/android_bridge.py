@@ -28,6 +28,8 @@ from .editing import (
     clear_slur,
     delete_note,
     existing_slurs,
+    reflow_measures,
+    smart_insert_note,
     update_note,
 )
 from .midi import INSTRUMENTS, export_midi
@@ -59,7 +61,17 @@ from .timeline_ops import split_clip
 from .preview_engine import render_preview
 from .performance import PerformanceSession
 from .audio_to_score import transcribe_wav_to_jianpu
-from .workspace import MANIFEST, ProjectWorkspace, WorkspaceError
+from .vision import transcribe_image
+from .workspace import (
+    MANIFEST,
+    ProjectWorkspace,
+    WorkspaceError,
+    delete_trash_entry,
+    empty_trash_dir,
+    list_trash_items,
+    restore_trash_entry,
+    validate_name,
+)
 from .wav_io import float_to_pcm16_bytes
 from . import harmony
 
@@ -178,6 +190,7 @@ def _score_payload(score: Score, source_text: str, file_path: str | None = None)
         'beats_per_bar': score.beats_per_bar,
         'key_changes': {str(k): v for k, v in sorted(score.key_changes.items())},
         'measures': measures_json,
+        'bar_beats': [round(sum(n.beats for n in bar), 4) for bar in score.measures],
         'invalid_bars': _invalid_bars(score),
         'issues': score.validate(strict=False),
         'note_count': note_count,
@@ -489,6 +502,82 @@ def delete_project(project_root: str) -> str:
         return _err(exc)
 
 
+def list_trash(storage_root: str) -> str:
+    try:
+        return _ok({'items': list_trash_items(storage_root)})
+    except Exception as exc:
+        return _err(exc)
+
+
+def restore_trash_item(storage_root: str, trash_name: str, target_project_root: str) -> str:
+    try:
+        result = restore_trash_entry(storage_root, trash_name, target_project_root or None)
+        return _ok(result)
+    except Exception as exc:
+        return _err(exc)
+
+
+def delete_trash_item(storage_root: str, trash_name: str) -> str:
+    try:
+        result = delete_trash_entry(storage_root, trash_name)
+        return _ok(result)
+    except Exception as exc:
+        return _err(exc)
+
+
+def empty_trash(storage_root: str) -> str:
+    try:
+        result = empty_trash_dir(storage_root)
+        return _ok(result)
+    except Exception as exc:
+        return _err(exc)
+
+
+def import_external_document(project_root: str, filename: str, content_text: str) -> str:
+    try:
+        ws = ProjectWorkspace(Path(project_root))
+        raw_name = Path(str(filename or '').replace('\\', '/')).name.strip()
+        ext = Path(raw_name).suffix.lower()
+        if ext not in ('.jianpu', '.drum', '.mtrack'):
+            raise WorkspaceError('仅支持导入 .jianpu、.drum 或 .mtrack 文件')
+        raw_stem = Path(raw_name).stem.strip()
+        cleaned_stem = ''.join('_' if c in '/\\:*?"<>|' else c for c in raw_stem).strip('. ')
+        if not cleaned_stem:
+            cleaned_stem = '导入文档'
+        cleaned_stem = validate_name(cleaned_stem[:100])
+
+        text = str(content_text or '')
+        if ext == '.jianpu':
+            parse_text(text, strict=False)
+            payload_to_write = text
+        elif ext == '.drum':
+            pattern = DrumPattern.from_dict(json.loads(text))
+            payload_to_write = json.dumps(pattern.to_dict(), ensure_ascii=False, indent=2) + '\n'
+        else:
+            arr = _parse_arrangement_json(text)
+            payload_to_write = json.dumps(arr.to_dict(), ensure_ascii=False, indent=2) + '\n'
+
+        candidate_name = f'{cleaned_stem}{ext}'
+        dest = ws.resolve(candidate_name)
+        counter = 1
+        while dest.exists():
+            candidate_name = f'{cleaned_stem} ({counter}){ext}'
+            dest = ws.resolve(candidate_name)
+            counter += 1
+
+        with dest.open('x', encoding='utf-8') as f:
+            f.write(payload_to_write)
+
+        return _ok({
+            'relative_path': dest.relative_to(ws.root).as_posix(),
+            'name': dest.name,
+            'kind': ext.lstrip('.'),
+            'full_path': str(dest),
+        })
+    except Exception as exc:
+        return _err(exc)
+
+
 # =============================================================================
 # 2. Score (.jianpu)
 # =============================================================================
@@ -520,7 +609,7 @@ def render_score_png(source_text: str, output_png: str, theme: str,
     try:
         score = parse_text(source_text, strict=False)
         theme_key = theme if theme in SCORE_THEMES else 'light'
-        bpr = max(1, min(8, int(bars_per_row)))
+        bpr = max(0, min(8, int(bars_per_row)))
         render_w = max(800, int(width))
         selected = (int(selected_bar), int(selected_note)) if int(selected_bar) > 0 and int(selected_note) > 0 else None
         im, raw_hitboxes = render_score(score, bars_per_row=bpr, selected=selected, width=render_w, theme=theme_key)
@@ -649,6 +738,36 @@ def add_score_bar(source_text: str) -> str:
         return _err(exc)
 
 
+def reflow_score(source_text: str) -> str:
+    try:
+        score = parse_text(source_text, strict=False)
+        reflowed = reflow_measures(score)
+        new_text = text_from_score(reflowed)
+        return _ok(_score_payload(reflowed, new_text))
+    except Exception as exc:
+        return _err(exc)
+
+
+def smart_add_score_note(source_text: str, degree: int, octave: int,
+                         beats: float, accidental: int) -> str:
+    try:
+        score = parse_text(source_text, strict=False)
+        updated, bar_no, note_idx = smart_insert_note(
+            score,
+            degree=int(degree),
+            beats=float(beats),
+            octave=int(octave),
+            accidental=int(accidental),
+        )
+        new_text = text_from_score(updated)
+        payload = _score_payload(updated, new_text)
+        payload['inserted_bar'] = bar_no
+        payload['inserted_index'] = note_idx
+        return _ok(payload)
+    except Exception as exc:
+        return _err(exc)
+
+
 def toggle_score_slur(source_text: str, start_bar: int, start_note: int,
                       end_bar: int, end_note: int) -> str:
     try:
@@ -700,6 +819,32 @@ def update_score_meta(source_text: str, title: str, key: str, bpm: int,
         s.bpm = bpm_val
         s.numerator = num_val
         s.denominator = den_val
+        new_text = text_from_score(s)
+        reparsed = parse_text(new_text, strict=False)
+        return _ok(_score_payload(reparsed, new_text))
+    except Exception as exc:
+        return _err(exc)
+
+
+def set_score_key_change(source_text: str, bar: int, new_key: str) -> str:
+    try:
+        score = parse_text(source_text, strict=False)
+        s = deepcopy(score)
+        bar_no = int(bar)
+        if not 1 <= bar_no <= len(s.measures):
+            raise IndexError(f'Measure {bar_no} out of range (1..{len(s.measures)})')
+        raw_key = str(new_key or '').strip()
+        if not raw_key:
+            s.key_changes.pop(bar_no, None)
+        else:
+            if raw_key.upper() not in KEYS:
+                raise ValueError(f'不支持的调号：{raw_key}')
+            normalized = raw_key[0].upper() + (raw_key[1].lower() if len(raw_key) > 1 else '')
+            if bar_no == 1:
+                s.key = normalized
+                s.key_changes.pop(1, None)
+            else:
+                s.key_changes[bar_no] = normalized
         new_text = text_from_score(s)
         reparsed = parse_text(new_text, strict=False)
         return _ok(_score_payload(reparsed, new_text))
@@ -1004,7 +1149,7 @@ def export_document(kind: str, payload: str, file_path: str,
             elif ext == '.mid':
                 written = export_midi(score, out, instrument=inst)
             elif ext == '.png':
-                bpr = max(1, min(8, int(bars_per_row)))
+                bpr = max(0, min(8, int(bars_per_row)))
                 written = export_png(score, out, bars_per_row=bpr, theme='light')
             else:
                 raise ValueError(f'简谱导出仅支持 .wav / .mid / .png，收到：{ext}')
@@ -1066,13 +1211,14 @@ def _get_session(session_id: str) -> PerformanceSession:
     return session
 
 
-def start_recording(session_id: str, source_text: str) -> str:
+def start_recording(session_id: str, source_text: str, quantum: float = 0.5) -> str:
     try:
         sid = str(session_id).strip()
         if not sid:
             raise ValueError('session_id 不能为空')
+        q = float(quantum)
         score = parse_text(source_text, strict=False)
-        session = PerformanceSession(score)
+        session = PerformanceSession(score, quantum=q)
         with _RECORDING_LOCK:
             if len(_RECORDING_SESSIONS) >= _MAX_RECORDING_SESSIONS and sid not in _RECORDING_SESSIONS:
                 oldest = next(iter(_RECORDING_SESSIONS))
@@ -1082,6 +1228,7 @@ def start_recording(session_id: str, source_text: str) -> str:
             'session_id': sid,
             'source_text': text_from_score(score),
             'note_count': 0,
+            'quantum': q,
         })
     except Exception as exc:
         return _err(exc)
@@ -1160,7 +1307,7 @@ def export_recorded_midi(session_id: str, instrument: str, output_mid: str) -> s
 # =============================================================================
 
 def transcribe_audio_to_jianpu(wav_path: str, title: str, key: str, bpm: int,
-                               numerator: int, denominator: int) -> str:
+                               numerator: int, denominator: int, quantum: float = 0.5) -> str:
     try:
         result = transcribe_wav_to_jianpu(
             wav_path,
@@ -1169,8 +1316,39 @@ def transcribe_audio_to_jianpu(wav_path: str, title: str, key: str, bpm: int,
             bpm=int(bpm),
             numerator=int(numerator),
             denominator=int(denominator),
+            quantum=float(quantum),
         )
         return _ok(result)
+    except Exception as exc:
+        return _err(exc)
+
+
+# =============================================================================
+# 9. Vision OMR (图片识谱 / Zero-Dep OpenAI-Compatible Chat Completions)
+# =============================================================================
+
+def transcribe_image_to_jianpu(image_path: str, api_key: str, base_url: str, model: str) -> str:
+    try:
+        score, uncertainty = transcribe_image(
+            image_path,
+            api_key=str(api_key or ''),
+            base_url=str(base_url or '') or None,
+            model=str(model or '') or None,
+        )
+        source_text = text_from_score(score)
+        note_count = sum(len(bar) for bar in score.measures)
+        return _ok({
+            'source_text': source_text,
+            'title': score.title,
+            'key': score.key,
+            'bpm': score.bpm,
+            'numerator': score.numerator,
+            'denominator': score.denominator,
+            'note_count': note_count,
+            'bar_count': len(score.measures),
+            'uncertainty': uncertainty,
+            'invalid_bars': _invalid_bars(score),
+        })
     except Exception as exc:
         return _err(exc)
 

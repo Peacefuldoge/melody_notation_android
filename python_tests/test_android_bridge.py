@@ -543,8 +543,15 @@ def test_harmony_topics_and_guides():
 
 def test_no_desktop_only_dependencies():
     py_root = Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "python" / "melody_notation"
-    forbidden = ("import soundfile", "from soundfile", "import pretty_midi", "from pretty_midi",
-                 "import send2trash", "from send2trash", "PySide6", "tkinter")
+    forbidden = (
+        "import soundfile", "from soundfile",
+        "import pretty_midi", "from pretty_midi",
+        "import send2trash", "from send2trash",
+        "import openai", "from openai",
+        "import mido", "from mido",
+        "import sounddevice", "from sounddevice",
+        "PySide6", "tkinter",
+    )
     for py_file in py_root.rglob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         for token in forbidden:
@@ -581,3 +588,409 @@ def test_transcribe_audio_to_jianpu(tmp_path: Path):
     parsed = _parse_ok(bridge.edit_score_note(res["source_text"], 1, 1, 1, 0, 1.0, 0, ""))
     degrees = [n["degree"] for bar in parsed["measures"] for n in bar if n["degree"] > 0]
     assert degrees[:4] == [1, 2, 3, 5]
+
+
+# =============================================================================
+# 10. Vision OMR (Zero-Dep Stdlib HTTP) Tests
+# =============================================================================
+
+def test_vision_omr_zero_dep_bridge(tmp_path: Path, monkeypatch):
+    import urllib.request
+
+    # Create a real PNG image (and an extensionless copy to test Android magic-byte detection)
+    img_path = tmp_path / "sheet.png"
+    Image.new("RGB", (64, 64), "#FFFFFF").save(img_path)
+    no_ext_img = tmp_path / "cached_photo"
+    no_ext_img.write_bytes(img_path.read_bytes())
+
+    captured = {}
+
+    class _FakeResp:
+        def __init__(self, body_dict: dict):
+            self._raw = json.dumps(body_dict).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=90):
+        captured["url"] = req.full_url
+        captured["auth"] = req.get_header("Authorization")
+        captured["payload"] = json.loads(req.data.decode("utf-8"))
+        # Include 1 valid bar + 1 rhythm-short bar wrapped in markdown code fence
+        model_json = {
+            "title": "图片测试曲",
+            "key": "D",
+            "time": "4/4",
+            "bpm": 108,
+            "bars": ["1 2 3 5", "6 5 3"],
+            "uncertainty": "第 2 小节末尾被遮挡",
+        }
+        return _FakeResp({
+            "choices": [{
+                "message": {
+                    "content": "```json\n" + json.dumps(model_json, ensure_ascii=False) + "\n```"
+                }
+            }]
+        })
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    # Default DeepSeek endpoint + extensionless PNG
+    res = _parse_ok(bridge.transcribe_image_to_jianpu(str(no_ext_img), "sk-test-key", "", ""))
+    assert captured["url"] == "https://api.deepseek.com/chat/completions"
+    assert captured["auth"] == "Bearer sk-test-key"
+    assert captured["payload"]["model"] == "deepseek-flash"
+    img_part = captured["payload"]["messages"][0]["content"][1]["image_url"]["url"]
+    assert img_part.startswith("data:image/png;base64,")
+    assert res["title"] == "图片测试曲"
+    assert res["key"] == "D"
+    assert res["bpm"] == 108
+    assert res["numerator"] == 4 and res["denominator"] == 4
+    assert res["bar_count"] == 2 and res["note_count"] == 7
+    assert res["invalid_bars"] == [2]
+    assert "第 2 小节末尾被遮挡" in res["uncertainty"]
+    assert "节拍待校对" in res["uncertainty"]
+
+    # Custom OpenAI-compatible endpoint
+    _parse_ok(bridge.transcribe_image_to_jianpu(
+        str(img_path), "sk-openai", "https://api.openai.com/v1", "gpt-4.1-mini"
+    ))
+    assert captured["url"] == "https://api.openai.com/v1/chat/completions"
+    assert captured["payload"]["model"] == "gpt-4.1-mini"
+
+    # Missing API key rejected
+    _parse_err(bridge.transcribe_image_to_jianpu(str(img_path), "", "", ""))
+
+    # Non-image file rejected
+    bad_file = tmp_path / "not_an_image.txt"
+    bad_file.write_text("hello", encoding="utf-8")
+    _parse_err(bridge.transcribe_image_to_jianpu(str(bad_file), "sk-test", "", ""))
+
+
+# =============================================================================
+# 11. Trash Management (.trash/) Bridge Tests
+# =============================================================================
+
+def test_trash_list_restore_delete_and_empty(tmp_path: Path):
+    storage = tmp_path / "storage"
+    p1 = _parse_ok(bridge.create_project(str(storage), "工程一"))
+    p1_root = Path(p1["path"])
+    p2 = _parse_ok(bridge.create_project(str(storage), "工程二"))
+    p2_root = Path(p2["path"])
+
+    # Empty initially
+    assert _parse_ok(bridge.list_trash(str(storage)))["items"] == []
+
+    # Create files & folder, then soft-delete them
+    _parse_ok(bridge.create_document(str(p1_root), "旋律.jianpu", "jianpu"))
+    _parse_ok(bridge.create_document(str(p1_root), "鼓点.drum", "drum"))
+    _parse_ok(bridge.create_folder(str(p1_root), "乐章A"))
+    _parse_ok(bridge.delete_item(str(p1_root), "旋律.jianpu"))
+    _parse_ok(bridge.delete_item(str(p1_root), "鼓点.drum"))
+    _parse_ok(bridge.delete_item(str(p1_root), "乐章A"))
+    _parse_ok(bridge.delete_project(str(p2_root)))
+
+    trash_items = _parse_ok(bridge.list_trash(str(storage)))["items"]
+    assert len(trash_items) == 4
+    by_orig = {item["original_name"]: item for item in trash_items}
+    assert by_orig["旋律.jianpu"]["kind"] == "jianpu"
+    assert by_orig["鼓点.drum"]["kind"] == "drum"
+    assert by_orig["乐章A"]["kind"] == "folder"
+    assert by_orig["工程二"]["kind"] == "project"
+    assert by_orig["旋律.jianpu"]["size_bytes"] > 0
+    assert by_orig["旋律.jianpu"]["deleted_at"] != ""
+
+    # Create a colliding file before restoring -> auto-suffixes without overwriting!
+    existing_doc = _parse_ok(bridge.create_document(str(p1_root), "旋律.jianpu", "jianpu"))
+    Path(existing_doc["full_path"]).write_text("title: 现有版本\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 1 1 1 |\n", encoding="utf-8")
+
+    restored_doc = _parse_ok(bridge.restore_trash_item(str(storage), by_orig["旋律.jianpu"]["trash_name"], str(p1_root)))
+    assert restored_doc["name"] == "旋律 (1).jianpu"
+    assert restored_doc["kind"] == "jianpu"
+    assert Path(restored_doc["restored_path"]).is_file()
+    assert "现有版本" in Path(existing_doc["full_path"]).read_text(encoding="utf-8")
+
+    # Create colliding project before restoring deleted project -> auto-suffixes & updates manifest
+    _parse_ok(bridge.create_project(str(storage), "工程二"))
+    restored_proj = _parse_ok(bridge.restore_trash_item(str(storage), by_orig["工程二"]["trash_name"], ""))
+    assert restored_proj["name"] == "工程二 (1)"
+    assert restored_proj["kind"] == "project"
+    manifest = json.loads((Path(restored_proj["restored_path"]) / ".melody-project.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "工程二 (1)"
+
+    # Permanently delete one trash entry
+    _parse_ok(bridge.delete_trash_item(str(storage), by_orig["鼓点.drum"]["trash_name"]))
+    remaining = _parse_ok(bridge.list_trash(str(storage)))["items"]
+    assert len(remaining) == 1 and remaining[0]["original_name"] == "乐章A"
+
+    # Reject path traversal
+    _parse_err(bridge.delete_trash_item(str(storage), "../工程一"))
+
+    # Empty trash
+    emptied = _parse_ok(bridge.empty_trash(str(storage)))
+    assert emptied["removed_count"] == 1
+    assert _parse_ok(bridge.list_trash(str(storage)))["items"] == []
+
+
+# =============================================================================
+# 12. Score Mid-Piece Key Change (key_changes) Bridge Tests
+# =============================================================================
+
+def test_score_mid_piece_key_change():
+    src = "title: 转调测试\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 2 3 4 | 1 2 3 4 | 1 2 3 4 |\n"
+
+    # Set bar 2 -> G major
+    s1 = _parse_ok(bridge.set_score_key_change(src, 2, "G"))
+    assert s1["key_changes"] == {"2": "G"}
+    assert "key_changes: 2=G" in s1["source_text"]
+    assert s1["measures"][0][0]["midi_pitch"] == 60  # C4
+    assert s1["measures"][1][0]["midi_pitch"] == 67  # G4
+    assert s1["measures"][2][0]["midi_pitch"] == 67  # inherits G4
+    assert s1["issues"] == []
+
+    # Set bar 3 -> bb (normalized to Bb)
+    s2 = _parse_ok(bridge.set_score_key_change(s1["source_text"], 3, "bb"))
+    assert s2["key_changes"] == {"2": "G", "3": "Bb"}
+    assert s2["measures"][2][0]["midi_pitch"] == 70  # Bb4
+
+    # Remove bar 2 key change
+    s3 = _parse_ok(bridge.set_score_key_change(s2["source_text"], 2, ""))
+    assert s3["key_changes"] == {"3": "Bb"}
+    assert s3["measures"][1][0]["midi_pitch"] == 60  # back to C4
+
+    # Bar 1 sets main key cleanly without invalidating key_changes
+    s4 = _parse_ok(bridge.set_score_key_change(s3["source_text"], 1, "D"))
+    assert s4["key"] == "D"
+    assert "1" not in s4["key_changes"]
+    assert s4["measures"][0][0]["midi_pitch"] == 62  # D4
+    assert s4["issues"] == []
+
+    # Invalid key & out-of-range bar rejected
+    _parse_err(bridge.set_score_key_change(src, 2, "H#"))
+    _parse_err(bridge.set_score_key_change(src, 9, "G"))
+
+
+# =============================================================================
+# 13. External File Import (Android SAF) Bridge Tests
+# =============================================================================
+
+def test_import_external_document(tmp_path: Path):
+    proj = _parse_ok(bridge.create_project(str(tmp_path), "导入测试"))
+    proj_root = Path(proj["path"])
+
+    # Import .jianpu
+    jianpu_txt = "title: 外部曲目\nkey: F\ntime: 4/4\nbpm: 100\nnotes:\n| 1 2 3 4 |\n"
+    imp1 = _parse_ok(bridge.import_external_document(str(proj_root), "外部曲目.jianpu", jianpu_txt))
+    assert imp1["name"] == "外部曲目.jianpu"
+    assert imp1["kind"] == "jianpu"
+    assert Path(imp1["full_path"]).read_text(encoding="utf-8") == jianpu_txt
+
+    # Re-import same filename -> auto-suffixed, never overwrites!
+    jianpu_txt2 = "title: 第二版\nkey: G\ntime: 4/4\nbpm: 110\nnotes:\n| 5 6 7 1' |\n"
+    imp2 = _parse_ok(bridge.import_external_document(str(proj_root), "外部曲目.jianpu", jianpu_txt2))
+    assert imp2["name"] == "外部曲目 (1).jianpu"
+    assert Path(imp1["full_path"]).read_text(encoding="utf-8") == jianpu_txt
+    assert Path(imp2["full_path"]).read_text(encoding="utf-8") == jianpu_txt2
+
+    # Import legacy v1 .drum -> validated & saved as canonical v2
+    drum_v1 = json.dumps({
+        "format": "melody-drum", "version": 1, "title": "外接鼓点",
+        "bpm": 120, "bars": 1, "kit": "electronic",
+        "hits": {"kick": [0, 8], "snare": [4, 12], "hihat": [0, 4, 8, 12]},
+    })
+    imp_drum = _parse_ok(bridge.import_external_document(str(proj_root), "beat.drum", drum_v1))
+    assert imp_drum["kind"] == "drum"
+    loaded_drum = _parse_ok(bridge.load_drum(imp_drum["full_path"]))
+    assert loaded_drum["version"] == 2 and loaded_drum["hits"]["kick"] == [0, 8]
+
+    # Import .mtrack
+    mtrack_txt = json.dumps({
+        "format": "melody-mtrack", "version": 1, "title": "外部编曲", "bpm": 120, "tracks": []
+    })
+    imp_arr = _parse_ok(bridge.import_external_document(str(proj_root), "mix.mtrack", mtrack_txt))
+    assert imp_arr["kind"] == "mtrack"
+
+    # Unsupported extension & malformed content rejected
+    _parse_err(bridge.import_external_document(str(proj_root), "notes.txt", "hello"))
+    _parse_err(bridge.import_external_document(str(proj_root), "bad.drum", "{not json"))
+    _parse_err(bridge.import_external_document(str(proj_root), "bad.mtrack", '{"format":"wrong","version":1,"tracks":[]}'))
+
+
+# =============================================================================
+# 14. Reflow, Smart Add, Bar Beats & Rest Merging Tests (Suggestion 1)
+# =============================================================================
+
+def test_reflow_and_smart_add_and_bar_beats():
+    from melody_notation.core import Note
+    from melody_notation.editing import bar_beat_status, merge_bar_rests
+
+    # merge_bar_rests merges adjacent rests and collapses full-bar rest to 'R'
+    merged_full = merge_bar_rests([Note(0, beats=1.0), Note(0, beats=1.0), Note(0, beats=2.0)], 4.0)
+    assert len(merged_full) == 1 and merged_full[0].token == "R" and merged_full[0].beats == 4.0
+
+    merged_partial = merge_bar_rests([Note(1, beats=1.0), Note(0, beats=0.5), Note(0, beats=0.5), Note(2, beats=2.0)], 4.0)
+    assert [n.beats for n in merged_partial] == [1.0, 1.0, 2.0]
+    assert merged_partial[1].degree == 0
+
+    # bar_beat_status
+    s_status = parse_text("title: S\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 2 3 4 | 1 2 | 1 2 3 4 5 |\n", strict=False)
+    assert bar_beat_status(s_status, 1) == (4.0, 4.0, "ok")
+    assert bar_beat_status(s_status, 2) == (2.0, 4.0, "short")
+    assert bar_beat_status(s_status, 3) == (5.0, 4.0, "over")
+
+    # reflow_score re-packs overfull + short + consecutive rests into strictly valid bars
+    messy = "title: 整理测试\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 2 3 4 5 | 0/2 0/2 6 - |\n"
+    reflowed = _parse_ok(bridge.reflow_score(messy))
+    assert reflowed["invalid_bars"] == []
+    assert reflowed["issues"] == []
+    assert reflowed["bar_beats"] == [4.0, 4.0]
+    parse_text(reflowed["source_text"], strict=True)
+
+    # smart_add_score_note never creates overfull red bars
+    blank = "title: 智能加音\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| |\n"
+    r1 = _parse_ok(bridge.smart_add_score_note(blank, 1, 0, 1.0, 0))
+    assert r1["inserted_bar"] == 1 and r1["inserted_index"] == 1
+    assert r1["bar_beats"] == [1.0]
+
+    # Fill remaining 3 beats in bar 1
+    r2 = _parse_ok(bridge.smart_add_score_note(r1["source_text"], 2, 0, 2.0, 0))
+    assert r2["inserted_bar"] == 1 and r2["bar_beats"] == [3.0]
+    r3 = _parse_ok(bridge.smart_add_score_note(r2["source_text"], 3, 0, 1.0, 0))
+    assert r3["inserted_bar"] == 1 and r3["bar_beats"] == [4.0] and r3["invalid_bars"] == []
+
+    # Bar 1 is full -> smart add automatically opens bar 2 without overflowing bar 1
+    r4 = _parse_ok(bridge.smart_add_score_note(r3["source_text"], 5, 0, 1.0, 0))
+    assert r4["inserted_bar"] == 2 and r4["inserted_index"] == 1
+    assert r4["bar_beats"] == [4.0, 1.0]
+    assert 1 not in r4["invalid_bars"]
+
+    # Partial bar with 3.5 beats + 1.0-beat note -> pads bar 1 to 4.0 and starts bar 2
+    partial = "title: 半满\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 2 3 4/2 |\n"
+    r5 = _parse_ok(bridge.smart_add_score_note(partial, 5, 0, 1.0, 0))
+    assert r5["inserted_bar"] == 2 and r5["inserted_index"] == 1
+    assert r5["bar_beats"] == [4.0, 1.0]
+    assert 1 not in r5["invalid_bars"]
+
+    # Adding a bar ('R') then smart_add replaces the placeholder 'R' cleanly
+    with_r = _parse_ok(bridge.add_score_bar(r3["source_text"]))
+    r6 = _parse_ok(bridge.smart_add_score_note(with_r["source_text"], 6, 0, 1.0, 0))
+    assert r6["inserted_bar"] == 2 and r6["inserted_index"] == 1
+    assert r6["measures"][1][0]["degree"] == 6
+
+
+# =============================================================================
+# 15. PNG Auto-Wrap, Beat-Group Beaming, Spacing & Prolongation Dash Tests (Suggestion 2)
+# =============================================================================
+
+def test_png_auto_wrap_beaming_spacing_and_dashes(tmp_path: Path):
+    from melody_notation.png import SCORE_THEMES, render_score, score_measure_layout
+
+    # Auto-wrap packs 4 sparse bars on 1 row at width=1440, but wraps 4 dense bars into 2 rows
+    sparse = parse_text("title: 稀疏\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 2 3 4 | 1 2 3 4 | 1 2 3 4 | 1 2 3 4 |\n")
+    dense = parse_text(
+        "title: 密集\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n"
+        "| 1/2 2/2 3/2 4/2 5/2 6/2 7/2 1'/2 | 1/2 2/2 3/2 4/2 5/2 6/2 7/2 1'/2 "
+        "| 1/2 2/2 3/2 4/2 5/2 6/2 7/2 1'/2 | 1/2 2/2 3/2 4/2 5/2 6/2 7/2 1'/2 |\n"
+    )
+    _, sparse_rows, _ = score_measure_layout(sparse, bars_per_row=0, width=1440)
+    _, dense_rows, _ = score_measure_layout(dense, bars_per_row=0, width=1440)
+    assert sparse_rows == 1
+    assert dense_rows >= 2
+
+    # Bridge accepts bars_per_row=0 (Auto Wrap)
+    auto_png = tmp_path / "auto_wrap.png"
+    res = _parse_ok(bridge.render_score_png(
+        "title: 混合时值\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1/4 2/4 3/2 4 - |\n",
+        str(auto_png), "light", 0, 1000, -1, -1,
+    ))
+    assert auto_png.is_file()
+    hbs = res["hitboxes"]
+    assert len(hbs) == 4
+    # Strictly non-overlapping hitboxes
+    for a, b in zip(hbs, hbs[1:]):
+        assert a["x1"] < b["x0"]
+    # Duration-weighted spacing: 2-beat note '4 -' has wider hitbox/slot than 1/4-beat '1/4'
+    assert (hbs[3]["x1"] - hbs[3]["x0"]) > (hbs[0]["x1"] - hbs[0]["x0"])
+
+    # Beat-group beaming verification: 1/2 2/2 (beat 0 connected) | gap | 3/2 4/2 (beat 1 connected)
+    beamed_score = parse_text("title: 符杠\nkey: C\ntime: 2/4\nbpm: 120\nnotes:\n| 1/2 2/2 3/2 4/2 |\n")
+    im, beam_hbs = render_score(beamed_score, bars_per_row=1, width=900, theme="light")
+    paper_rgb = (255, 255, 255)
+    # Underline level 0 is at top + 92 = 184 + 92 = 276
+    beam_y = 184 + 92
+    centers = [0.5 * (b[0] + b[2]) for _, _, b in beam_hbs]
+    mid_01 = int(round(0.5 * (centers[0] + centers[1])))
+    mid_12 = int(round(0.5 * (centers[1] + centers[2])))
+    mid_23 = int(round(0.5 * (centers[2] + centers[3])))
+    assert im.getpixel((mid_01, beam_y)) != paper_rgb  # beat 0 connected
+    assert im.getpixel((mid_12, beam_y)) == paper_rgb  # beat boundary gap
+    assert im.getpixel((mid_23, beam_y)) != paper_rgb  # beat 1 connected
+
+    # Traditional prolongation dash '-' drawn for 2-beat notes (no '×2' text needed)
+    dash_score = parse_text("title: 延音线\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| 1 - - - |\n")
+    dash_im, dash_hbs = render_score(dash_score, bars_per_row=1, width=900, theme="light")
+    dash_y = 184 + 66
+    x0, _, x1, _ = dash_hbs[0][2]
+    # Scan right half of the 4-beat note's hitbox at dash_y for ink pixels from the dashes
+    ink_pixels = sum(1 for x in range(int(0.5 * (x0 + x1)), int(x1)) if dash_im.getpixel((x, dash_y)) != paper_rgb)
+    assert ink_pixels >= 10
+
+
+# =============================================================================
+# 16. Quantization Grid Tests (Suggestion 3: 0.5 / 0.25 / 0.125)
+# =============================================================================
+
+def test_quantization_grid_recording_and_audio_to_score(tmp_path: Path):
+    from melody_notation.performance import PerformanceSession
+    from melody_notation.wav_io import write_wav_pcm16
+
+    base = parse_text("title: 量化测试\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| |\n", strict=False)
+
+    # Explicit quantum=0.5 stays on 0.5-beat grid (does NOT force 0.125 even on rapid strikes)
+    session = PerformanceSession(base, quantum=0.5)
+    session.note_on(60, 100, "touch", now=0.0)
+    session.note_off(60, "touch", now=0.10)
+    session.note_on(62, 100, "touch", now=0.11)  # < 0.125s (quarter-beat at 120 BPM)
+    session.note_off(62, "touch", now=0.22)
+    projected = session.notation(include_active=False, now=0.30)
+    for bar in projected.measures:
+        for n in bar:
+            assert n.beats >= 0.5 - 1e-6
+
+    # Invalid quantum rejected
+    with pytest.raises(ValueError):
+        PerformanceSession(base, quantum=0.33)
+
+    # Bridge start_recording accepts explicit quantum (default 0.5 and 0.25)
+    r_rec = _parse_ok(bridge.start_recording("q-test-05", "title: Q\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| |\n", 0.5))
+    assert r_rec["quantum"] == 0.5
+    _parse_err(bridge.start_recording("q-test-bad", "title: Q\nkey: C\ntime: 4/4\nbpm: 120\nnotes:\n| |\n", 0.3))
+
+    # Audio-to-score with explicit quantum=0.5, 0.25, and 0.125
+    sr = 22050
+    bpm = 120
+    beat_sec = 60.0 / bpm
+    chunks = []
+    for p in (60, 64, 67):
+        freq = 440.0 * (2.0 ** ((p - 69) / 12.0))
+        t = np.arange(int(beat_sec * sr), dtype=np.float64) / sr
+        env = np.minimum(1.0, t / 0.015) * np.minimum(1.0, (beat_sec - t) / 0.03)
+        chunks.append((0.6 * np.sin(2.0 * np.pi * freq * t) * env).astype(np.float32))
+    wav_path = tmp_path / "quantum_hum.wav"
+    write_wav_pcm16(wav_path, np.concatenate(chunks), sr)
+
+    for q in (0.5, 0.25, 0.125):
+        res = _parse_ok(bridge.transcribe_audio_to_jianpu(str(wav_path), "量化哼唱", "C", bpm, 4, 4, q))
+        assert res["quantum"] == q
+        parsed = parse_text(res["source_text"], strict=True)
+        assert len(parsed.measures) >= 1
+
+    _parse_err(bridge.transcribe_audio_to_jianpu(str(wav_path), "坏量化", "C", bpm, 4, 4, 0.33))
+
+

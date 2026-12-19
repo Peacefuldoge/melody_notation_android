@@ -111,6 +111,7 @@ data class ScoreDocument(
     @SerialName("key_changes") val keyChanges: Map<String, String> = emptyMap(),
     val measures: List<List<NoteModel>> = emptyList(),
     @SerialName("invalid_bars") val invalidBars: List<Int> = emptyList(),
+    @SerialName("bar_beats") val barBeats: List<Double> = emptyList(),
     val issues: List<String> = emptyList(),
     @SerialName("note_count") val noteCount: Int = 0,
     @SerialName("bar_count") val barCount: Int = 0,
@@ -295,7 +296,7 @@ data class RecordingExportResult(
 )
 
 // =============================================================================
-// 8. Audio-to-Score (听音识谱)
+// 8. Audio-to-Score & Vision OMR (听音识谱 / 图片识谱)
 // =============================================================================
 
 @Serializable
@@ -312,6 +313,56 @@ data class AudioTranscribeResult(
     @SerialName("pitch_min") val pitchMin: Int? = null,
     @SerialName("pitch_max") val pitchMax: Int? = null,
     val confidence: Double = 0.0,
+)
+
+@Serializable
+data class ImageTranscribeResult(
+    @SerialName("source_text") val sourceText: String,
+    val title: String = "图片识谱草稿",
+    val key: String = "C",
+    val bpm: Int = 120,
+    val numerator: Int = 4,
+    val denominator: Int = 4,
+    @SerialName("note_count") val noteCount: Int = 0,
+    @SerialName("bar_count") val barCount: Int = 0,
+    val uncertainty: String = "",
+    @SerialName("invalid_bars") val invalidBars: List<Int> = emptyList(),
+)
+
+// =============================================================================
+// 9. Trash Management (.trash/)
+// =============================================================================
+
+@Serializable
+data class TrashItemModel(
+    @SerialName("trash_name") val trashName: String,
+    @SerialName("original_name") val originalName: String,
+    val kind: String, // "project" | "folder" | "jianpu" | "drum" | "mtrack"
+    @SerialName("deleted_at") val deletedAt: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("full_path") val fullPath: String = "",
+)
+
+@Serializable
+data class TrashListResult(
+    val items: List<TrashItemModel> = emptyList(),
+)
+
+@Serializable
+data class RestoreTrashResult(
+    @SerialName("restored_path") val restoredPath: String,
+    val kind: String,
+    val name: String,
+)
+
+@Serializable
+data class DeleteTrashItemResult(
+    @SerialName("deleted_trash_name") val deletedTrashName: String,
+)
+
+@Serializable
+data class EmptyTrashResult(
+    @SerialName("removed_count") val removedCount: Int = 0,
 )
 
 // =============================================================================
