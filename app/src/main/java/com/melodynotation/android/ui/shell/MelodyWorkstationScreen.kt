@@ -153,7 +153,8 @@ fun MelodyWorkstationScreen(
             .fillMaxSize()
             .background(palette.window),
     ) {
-        val isWideLayout = maxWidth >= 840.dp
+        val isWideLayout = maxWidth >= 900.dp && maxHeight >= 500.dp
+        val isCompactHeight = maxHeight < 500.dp
 
         if (isWideLayout) {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -193,6 +194,7 @@ fun MelodyWorkstationScreen(
                     viewModel = viewModel,
                     snackbarHostState = snackbarHostState,
                     showDrawerToggle = false,
+                    isCompactHeight = isCompactHeight,
                     onOpenDrawer = {},
                     onRequestCloseTab = requestCloseTab,
                     onRequestNewFile = { newFileDialogKind = it },
@@ -256,6 +258,7 @@ fun MelodyWorkstationScreen(
                     viewModel = viewModel,
                     snackbarHostState = snackbarHostState,
                     showDrawerToggle = true,
+                    isCompactHeight = isCompactHeight,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onRequestCloseTab = requestCloseTab,
                     onRequestNewFile = { newFileDialogKind = it },
@@ -912,6 +915,7 @@ private fun WorkstationMainColumn(
     viewModel: WorkspaceViewModel,
     snackbarHostState: SnackbarHostState,
     showDrawerToggle: Boolean,
+    isCompactHeight: Boolean,
     onOpenDrawer: () -> Unit,
     onRequestCloseTab: (OpenDocumentTab) -> Unit,
     onRequestNewFile: (NewFileDialogKind) -> Unit,
@@ -919,7 +923,7 @@ private fun WorkstationMainColumn(
 ) {
     val palette = LocalMelodyPalette.current
     val activeTab = uiState.activeTab
-    var showExportMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier,
@@ -1018,47 +1022,64 @@ private fun WorkstationMainColumn(
                     }
                     Box {
                         IconButton(
-                            onClick = { showExportMenu = true },
-                            enabled = activeTab != null,
+                            onClick = { showMoreMenu = true },
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = "导出与分享")
+                            Icon(Icons.Default.MoreVert, contentDescription = "更多与导出")
                         }
                         DropdownMenu(
-                            expanded = showExportMenu,
-                            onDismissRequest = { showExportMenu = false },
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
                             containerColor = palette.surface,
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("导出 WAV 音频", color = palette.ink) },
-                                onClick = {
-                                    showExportMenu = false
-                                    viewModel.exportActiveDocument("wav")
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("导出 MIDI 文件", color = palette.ink) },
-                                onClick = {
-                                    showExportMenu = false
-                                    viewModel.exportActiveDocument("mid")
-                                },
-                            )
-                            if (activeTab?.kind == "jianpu") {
+                            if (activeTab != null) {
                                 DropdownMenuItem(
-                                    text = { Text("导出打印 PNG 乐谱", color = palette.ink) },
+                                    text = { Text("导出 WAV 音频", color = palette.ink) },
+                                    leadingIcon = { Icon(Icons.Default.Download, null, tint = palette.secondary) },
                                     onClick = {
-                                        showExportMenu = false
-                                        viewModel.exportActiveDocument("png")
+                                        showMoreMenu = false
+                                        viewModel.exportActiveDocument("wav")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("导出 MIDI 文件", color = palette.ink) },
+                                    leadingIcon = { Icon(Icons.Default.Download, null, tint = palette.secondary) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.exportActiveDocument("mid")
+                                    },
+                                )
+                                if (activeTab.kind == "jianpu") {
+                                    DropdownMenuItem(
+                                        text = { Text("导出打印 PNG 乐谱", color = palette.ink) },
+                                        leadingIcon = { Icon(Icons.Default.Download, null, tint = palette.secondary) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            viewModel.exportActiveDocument("png")
+                                        },
+                                    )
+                                }
+                                HorizontalDivider(color = palette.line)
+                            }
+                            if (showDrawerToggle) {
+                                DropdownMenuItem(
+                                    text = { Text("使用指南与和声", color = palette.ink) },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = palette.secondary)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.openHelpSheet()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("主题与设置", color = palette.ink) },
+                                    leadingIcon = { Icon(Icons.Default.Settings, null, tint = palette.secondary) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.openSettings()
                                     },
                                 )
                             }
-                        }
-                    }
-                    if (showDrawerToggle) {
-                        IconButton(onClick = viewModel::openHelpSheet) {
-                            Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "使用指南")
-                        }
-                        IconButton(onClick = viewModel::openSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "主题与设置")
                         }
                     }
                 },
@@ -1068,6 +1089,7 @@ private fun WorkstationMainColumn(
             if (activeTab != null) {
                 DockedPlaybackTransportBar(
                     activeKind = activeTab.kind,
+                    compact = isCompactHeight,
                     playbackState = uiState.playbackState,
                     instruments = uiState.instruments,
                     selectedInstrument = uiState.playbackInstrument,
@@ -1088,8 +1110,8 @@ private fun WorkstationMainColumn(
         ) {
             HorizontalDivider(color = palette.line)
 
-            // Open document tab strip
-            if (uiState.openTabs.isNotEmpty()) {
+            // Only show document tab strip when 2+ tabs are open to avoid crowding
+            if (uiState.openTabs.size > 1) {
                 DocumentTabStrip(
                     tabs = uiState.openTabs,
                     activeTabPath = uiState.activeTabPath,
@@ -1240,6 +1262,7 @@ private fun DocumentTabStrip(
 @Composable
 private fun DockedPlaybackTransportBar(
     activeKind: String,
+    compact: Boolean,
     playbackState: PlaybackState,
     instruments: List<InstrumentInfo>,
     selectedInstrument: String,
@@ -1260,7 +1283,7 @@ private fun DockedPlaybackTransportBar(
 
     Surface(
         color = palette.surface,
-        shadowElevation = 4.dp,
+        shadowElevation = 2.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1268,7 +1291,7 @@ private fun DockedPlaybackTransportBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = if (compact) 3.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1277,7 +1300,7 @@ private fun DockedPlaybackTransportBar(
                     color = palette.accent,
                     shape = CircleShape,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(if (compact) 32.dp else 36.dp)
                         .clip(CircleShape)
                         .clickable(enabled = !playbackState.isPreparing, onClick = onTogglePlayPause),
                 ) {

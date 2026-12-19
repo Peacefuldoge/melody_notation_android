@@ -162,6 +162,7 @@ private fun buildPianoKeys(startOctave: Int, octaveSpan: Int): Pair<List<PianoKe
 fun PianoKeyboardPanel(
     state: PianoPanelState,
     actions: PianoPanelActions,
+    compactHeight: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalMelodyPalette.current
@@ -457,7 +458,7 @@ fun PianoKeyboardPanel(
                         onNoteOff = actions.onNoteOff,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(152.dp),
+                            .height(if (compactHeight) 112.dp else 148.dp),
                     )
                 }
             }

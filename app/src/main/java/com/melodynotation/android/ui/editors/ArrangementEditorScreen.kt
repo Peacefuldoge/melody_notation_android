@@ -155,18 +155,25 @@ fun ArrangementEditorScreen(
             null
         }
 
-    Column(
+    // Scrollable workspace: Metadata Bar + Visual DAW Timeline Overview + Selected Clip Inspector + Track Cards
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(palette.window),
+        contentPadding = PaddingValues(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // 1. Metadata bar (Title, BPM stepper, + 添加素材片段)
-        Surface(
-            color = palette.surface,
-            tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        item(key = "arr_meta_header") {
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(12.dp),
+                tonalElevation = 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, palette.line, RoundedCornerShape(12.dp)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -268,19 +275,11 @@ fun ArrangementEditorScreen(
                         Text("添加素材片段", style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                HorizontalDivider(color = palette.line, thickness = 1.dp)
+                }
             }
         }
 
-        // Scrollable workspace: DAW Timeline Overview + Selected Clip Inspector + Track Cards
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // 2. Visual DAW Timeline Overview
+        // 2. Visual DAW Timeline Overview
             item(key = "daw_timeline") {
                 DawTimelineOverviewCard(
                     doc = doc,
@@ -420,7 +419,6 @@ fun ArrangementEditorScreen(
                 }
             }
         }
-    }
 
     // Dialogs
     if (showMetaDialog) {

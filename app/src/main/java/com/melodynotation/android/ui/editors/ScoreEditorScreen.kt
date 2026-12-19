@@ -161,77 +161,94 @@ fun ScoreEditorScreen(
         if (b != null && n != null) doc.findNote(b, n) else null
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(palette.window),
     ) {
-        // 1. Metadata header strip
-        ScoreMetadataHeader(
-            doc = doc,
-            barsPerRow = state.barsPerRow,
-            showSourceEditor = state.showSourceEditor,
-            pianoExpanded = state.pianoState.expanded,
-            onEditTitleAndBpm = { showTitleBpmDialog = true },
-            onUpdateMeta = actions.onUpdateMeta,
-            onChangeBarsPerRow = actions.onChangeBarsPerRow,
-            onToggleSourceEditor = actions.onToggleSourceEditor,
-            onTogglePianoPanel = actions.pianoActions.onToggleExpanded,
-        )
+        val isCompactHeight = maxHeight < 460.dp
+        val outerScroll = rememberScrollState()
 
-        // 2. Validation warning banner
-        val invalidBars = state.renderResult?.invalidBars?.ifEmpty { doc.invalidBars } ?: doc.invalidBars
-        if (invalidBars.isNotEmpty() || doc.issues.isNotEmpty()) {
-            ScoreValidationBanner(
-                invalidBars = invalidBars,
-                issues = doc.issues,
-            )
-        }
-
-        // 3. Interactive PNG score canvas
-        ScoreCanvasArea(
-            doc = doc,
-            renderResult = state.renderResult,
-            renderVersion = state.renderVersion,
-            isRendering = state.isRendering,
-            onSelectNote = actions.onSelectNote,
-            onQuickAddNote = {
-                val lastBar = doc.measures.lastOrNull()
-                if (lastBar != null && lastBar.sumOf { it.beats } < doc.beatsPerBar - 1e-4) {
-                    actions.onInsertNote(doc.measures.size, -1, 1, 0, 1.0, 0)
-                } else {
-                    actions.onInsertNote(-1, -1, 1, 0, 1.0, 0)
-                }
-            },
-            onAddBar = actions.onAddBar,
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        )
+                .fillMaxSize()
+                .then(if (isCompactHeight) Modifier.verticalScroll(outerScroll) else Modifier),
+        ) {
+            // 1. Metadata header strip
+            ScoreMetadataHeader(
+                doc = doc,
+                barsPerRow = state.barsPerRow,
+                showSourceEditor = state.showSourceEditor,
+                pianoExpanded = state.pianoState.expanded,
+                onEditTitleAndBpm = { showTitleBpmDialog = true },
+                onUpdateMeta = actions.onUpdateMeta,
+                onChangeBarsPerRow = actions.onChangeBarsPerRow,
+                onToggleSourceEditor = actions.onToggleSourceEditor,
+                onTogglePianoPanel = actions.pianoActions.onToggleExpanded,
+            )
 
-        // 4. Touch-friendly Note Inspector & Quick Action Bar
-        ScoreInspectorSection(
-            doc = doc,
-            selectedNote = selectedNoteModel,
-            slurAnchor = state.slurAnchor,
-            ornaments = state.ornaments,
-            actions = actions,
-        )
+            // 2. Validation warning banner
+            val invalidBars = state.renderResult?.invalidBars?.ifEmpty { doc.invalidBars } ?: doc.invalidBars
+            if (invalidBars.isNotEmpty() || doc.issues.isNotEmpty()) {
+                ScoreValidationBanner(
+                    invalidBars = invalidBars,
+                    issues = doc.issues,
+                )
+            }
 
-        // 5. Collapsible .jianpu plain-text source editor
-        AnimatedVisibility(visible = state.showSourceEditor) {
-            ScoreSourceEditorPanel(
-                sourceText = doc.sourceText,
-                onApply = actions.onApplySourceText,
+            // 3. Interactive PNG score canvas
+            ScoreCanvasArea(
+                doc = doc,
+                renderResult = state.renderResult,
+                renderVersion = state.renderVersion,
+                isRendering = state.isRendering,
+                allowInternalVerticalScroll = !isCompactHeight,
+                onSelectNote = actions.onSelectNote,
+                onQuickAddNote = {
+                    val lastBar = doc.measures.lastOrNull()
+                    if (lastBar != null && lastBar.sumOf { it.beats } < doc.beatsPerBar - 1e-4) {
+                        actions.onInsertNote(doc.measures.size, -1, 1, 0, 1.0, 0)
+                    } else {
+                        actions.onInsertNote(-1, -1, 1, 0, 1.0, 0)
+                    }
+                },
+                onAddBar = actions.onAddBar,
+                modifier = if (isCompactHeight) {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                },
+            )
+
+            // 4. Touch-friendly Note Inspector & Quick Action Bar
+            ScoreInspectorSection(
+                doc = doc,
+                selectedNote = selectedNoteModel,
+                slurAnchor = state.slurAnchor,
+                ornaments = state.ornaments,
+                actions = actions,
+            )
+
+            // 5. Collapsible .jianpu plain-text source editor
+            AnimatedVisibility(visible = state.showSourceEditor) {
+                ScoreSourceEditorPanel(
+                    sourceText = doc.sourceText,
+                    onApply = actions.onApplySourceText,
+                )
+            }
+
+            // 6. Collapsible PianoKeyboardPanel at bottom (score tab only)
+            PianoKeyboardPanel(
+                state = state.pianoState,
+                actions = actions.pianoActions,
+                compactHeight = isCompactHeight,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
-
-        // 6. Collapsible PianoKeyboardPanel at bottom (score tab only)
-        PianoKeyboardPanel(
-            state = state.pianoState,
-            actions = actions.pianoActions,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 
     if (showTitleBpmDialog) {
@@ -538,6 +555,7 @@ private fun ScoreCanvasArea(
     renderResult: ScoreRenderResult?,
     renderVersion: Long,
     isRendering: Boolean,
+    allowInternalVerticalScroll: Boolean = true,
     onSelectNote: (bar: Int?, index: Int?) -> Unit,
     onQuickAddNote: () -> Unit,
     onAddBar: () -> Unit,
@@ -590,7 +608,7 @@ private fun ScoreCanvasArea(
                 modifier = Modifier
                     .fillMaxSize()
                     .horizontalScroll(hScroll)
-                    .verticalScroll(vScroll)
+                    .then(if (allowInternalVerticalScroll) Modifier.verticalScroll(vScroll) else Modifier)
                     .padding(12.dp),
             ) {
                 Image(

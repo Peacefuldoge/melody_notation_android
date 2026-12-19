@@ -134,17 +134,22 @@ fun DrumEditorScreen(
         actions.onUpdateMeta(doc.title, doc.bpm, clamped, doc.kit)
     }
 
-    Column(
+    val barStartStep = safeBarIndex * 16
+
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(palette.window),
+        contentPadding = PaddingValues(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // 1. Metadata bar (Title, BPM, Bars, Drum Kit chips, + 新增鼓轨)
-        Surface(
-            color = palette.surface,
-            tonalElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        item(key = "drum_meta_header") {
+            Surface(
+                color = palette.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -303,18 +308,21 @@ fun DrumEditorScreen(
 
                 HorizontalDivider(color = palette.line, thickness = 1.dp)
             }
+            }
         }
 
         // 2. Bar selector pills (Bar 1, Bar 2, ...)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.soft.copy(alpha = 0.65f))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        item(key = "drum_bar_selector") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.soft.copy(alpha = 0.65f))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
             Text("小节", style = MaterialTheme.typography.labelMedium, color = palette.secondary)
             for (barIdx in 0 until doc.bars.coerceAtLeast(1)) {
                 val startStep = barIdx * 16
@@ -355,17 +363,20 @@ fun DrumEditorScreen(
                 }
             }
         }
-        HorizontalDivider(color = palette.line, thickness = 1.dp)
+                HorizontalDivider(color = palette.line, thickness = 1.dp)
+            }
+        }
 
         // 3. Beat Header Row (1 . . . 2 . . . 3 . . . 4 . . .) synced horizontally with track step rows
-        val barStartStep = safeBarIndex * 16
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.surface)
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        item(key = "drum_beat_header") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.surface)
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
             Box(
                 modifier = Modifier
                     .width(126.dp)
@@ -405,36 +416,32 @@ fun DrumEditorScreen(
                 }
             }
         }
-        HorizontalDivider(color = palette.line, thickness = 1.dp)
+                HorizontalDivider(color = palette.line, thickness = 1.dp)
+            }
+        }
 
         // 4. Custom DrumTrack rows
         if (doc.tracks.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            item(key = "drum_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text("暂无鼓点音轨", style = MaterialTheme.typography.titleMedium, color = palette.secondary)
-                    Button(onClick = { showAddTrackDialog = true }) {
-                        Text("+ 新增鼓轨")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("暂无鼓点音轨", style = MaterialTheme.typography.titleMedium, color = palette.secondary)
+                        Button(onClick = { showAddTrackDialog = true }) {
+                            Text("+ 新增鼓轨")
+                        }
                     }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(items = doc.tracks, key = { it.id }) { track ->
+            items(items = doc.tracks, key = { it.id }) { track ->
                     val hitSet = remember(doc.hits[track.id]) {
                         (doc.hits[track.id] ?: emptyList()).toHashSet()
                     }
@@ -452,15 +459,9 @@ fun DrumEditorScreen(
                     )
                 }
             }
-        }
 
-        // Bottom hint bar
-        Surface(
-            color = palette.surface,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column {
-                HorizontalDivider(color = palette.line, thickness = 1.dp)
+            // Bottom hint bar
+            item(key = "drum_hint") {
                 Text(
                     text = "点按步进格点亮/关闭 · 点击左侧鼓轨名或音色徽章可重命名、切换鼓声或删除 · 每小节 16 步",
                     style = MaterialTheme.typography.labelSmall,
@@ -471,7 +472,6 @@ fun DrumEditorScreen(
                 )
             }
         }
-    }
 
     // Dialogs
     if (showMetaDialog) {
