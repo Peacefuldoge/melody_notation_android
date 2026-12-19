@@ -413,9 +413,9 @@ fun PianoKeyboardPanel(
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = if (state.isRecording) {
-                                    "■ 结束录制 (${state.recordedNoteCount})"
+                                    "结束录制 (${state.recordedNoteCount})"
                                 } else {
-                                    "● 开始录制"
+                                    "开始录制"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                             )

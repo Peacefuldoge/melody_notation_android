@@ -295,6 +295,26 @@ data class RecordingExportResult(
 )
 
 // =============================================================================
+// 8. Audio-to-Score (听音识谱)
+// =============================================================================
+
+@Serializable
+data class AudioTranscribeResult(
+    @SerialName("source_text") val sourceText: String,
+    val title: String = "听音识谱草稿",
+    val key: String = "C",
+    val bpm: Int = 120,
+    val numerator: Int = 4,
+    val denominator: Int = 4,
+    @SerialName("note_count") val noteCount: Int = 0,
+    @SerialName("bar_count") val barCount: Int = 0,
+    @SerialName("duration_sec") val durationSec: Double = 0.0,
+    @SerialName("pitch_min") val pitchMin: Int? = null,
+    @SerialName("pitch_max") val pitchMax: Int? = null,
+    val confidence: Double = 0.0,
+)
+
+// =============================================================================
 // 7. Harmony & Help
 // =============================================================================
 

@@ -550,3 +550,34 @@ def test_no_desktop_only_dependencies():
         for token in forbidden:
             assert token not in text, f"Forbidden desktop dependency {token!r} found in {py_file}"
 
+
+
+def test_transcribe_audio_to_jianpu(tmp_path: Path):
+    import numpy as np
+    from melody_notation.wav_io import write_wav_pcm16
+
+    sr = 22050
+    bpm = 120
+    beat_sec = 60.0 / bpm
+    # C4 (60), D4 (62), E4 (64), G4 (67) -> degrees 1, 2, 3, 5 in C major
+    pitches = [60, 62, 64, 67]
+    chunks = []
+    for p in pitches:
+        freq = 440.0 * (2.0 ** ((p - 69) / 12.0))
+        t = np.arange(int(beat_sec * sr), dtype=np.float64) / sr
+        env = np.minimum(1.0, t / 0.015) * np.minimum(1.0, (beat_sec - t) / 0.03)
+        wave = 0.6 * np.sin(2.0 * np.pi * freq * t) * env
+        chunks.append(wave.astype(np.float32))
+    audio = np.concatenate(chunks)
+    wav_path = tmp_path / "hum_test.wav"
+    write_wav_pcm16(wav_path, audio, sr)
+
+    res = _parse_ok(bridge.transcribe_audio_to_jianpu(str(wav_path), "测试听音", "C", bpm, 4, 4))
+    assert res["note_count"] == 4
+    assert res["bar_count"] >= 1
+    assert res["pitch_min"] == 60
+    assert res["pitch_max"] == 67
+    assert res["confidence"] > 0.7
+    parsed = _parse_ok(bridge.edit_score_note(res["source_text"], 1, 1, 1, 0, 1.0, 0, ""))
+    degrees = [n["degree"] for bar in parsed["measures"] for n in bar if n["degree"] > 0]
+    assert degrees[:4] == [1, 2, 3, 5]

@@ -5,6 +5,7 @@ Android system fonts are searched first, followed by desktop fallbacks.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from math import sin, pi
 from pathlib import Path
 import os
@@ -12,9 +13,18 @@ from PIL import Image, ImageDraw, ImageFont
 from .core import Score
 
 FONTS = [
+    # Common Android CJK font paths across AOSP / Pixel / Xiaomi / Huawei / Samsung
+    '/system/fonts/NotoSansSC-Regular.otf',
     '/system/fonts/NotoSansCJK-Regular.ttc',
+    '/system/fonts/NotoSansCJKsc-Regular.otf',
     '/system/fonts/NotoSerifCJK-Regular.ttc',
+    '/system/fonts/DroidSansFallbackFull.ttf',
     '/system/fonts/DroidSansFallback.ttf',
+    '/system/fonts/MiSansVF.ttf',
+    '/system/fonts/MiSans-Regular.ttf',
+    '/system/fonts/HarmonyOS_Sans_SC.ttf',
+    '/system/fonts/HYQiHei_55S.ttf',
+    '/system/fonts/SEC-CJK-Regular.ttf',
     '/system/fonts/Roboto-Regular.ttf',
     'C:/Windows/Fonts/msyh.ttc',
     'C:/Windows/Fonts/simhei.ttf',
@@ -23,11 +33,52 @@ FONTS = [
     '/System/Library/Fonts/PingFang.ttc',
 ]
 
+_CJK_FONT_HINTS = (
+    'cjk', 'hans', 'sanssc', 'sans-sc', 'serifsc', 'fallback',
+    'misans', 'harmonyos', 'pingfang', 'hei', 'song', 'kai', 'sourcehan',
+)
 
+
+@lru_cache(maxsize=1)
+def _discover_cjk_font_paths() -> tuple[str, ...]:
+    found: list[str] = []
+    for folder in ('/system/fonts', '/system_ext/fonts', '/product/fonts'):
+        root = Path(folder)
+        if not root.is_dir():
+            continue
+        try:
+            for entry in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
+                if not entry.is_file():
+                    continue
+                low = entry.name.lower()
+                if not low.endswith(('.ttf', '.otf', '.ttc')):
+                    continue
+                if any(hint in low for hint in _CJK_FONT_HINTS):
+                    found.append(str(entry))
+        except OSError:
+            continue
+    return tuple(found)
+
+
+@lru_cache(maxsize=16)
 def _font(size: int):
     custom = os.environ.get('MELODY_FONT')
-    for path in ([custom] if custom else []) + FONTS:
-        if path and Path(path).exists():
+    candidates: list[str] = []
+    if custom:
+        candidates.append(custom)
+    # Check explicit CJK fonts first, then dynamically discovered Android CJK fonts,
+    # then non-CJK fallbacks like Roboto/DejaVu.
+    cjk_explicit = [p for p in FONTS if any(h in p.lower() for h in _CJK_FONT_HINTS) or p.endswith(('msyh.ttc', 'simhei.ttf'))]
+    candidates.extend(cjk_explicit)
+    candidates.extend(_discover_cjk_font_paths())
+    candidates.extend(p for p in FONTS if p not in cjk_explicit)
+
+    seen: set[str] = set()
+    for path in candidates:
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        if Path(path).exists():
             try:
                 return ImageFont.truetype(path, size)
             except OSError:
@@ -144,9 +195,9 @@ def render_score(score: Score, bars_per_row: int = 3, selected: tuple[int, int] 
     draw = ImageDraw.Draw(im)
     title_font, body, meta, small = _font(46), _font(36), _font(24), _font(18)
     draw.text((width // 2, 42), score.title, font=title_font, anchor='mt', fill=colors['title'])
-    draw.text((margin, 114), f'1={score.key.upper()}     {score.numerator}/{score.denominator}     ♩={score.bpm}',
+    draw.text((margin, 114), f'1 = {score.key.upper()}     {score.numerator}/{score.denominator}     BPM = {score.bpm}',
               font=meta, fill=colors['meta'])
-    draw.text((width - margin, 119), '● 点击音符编辑     ⌒ 连音线', font=small, anchor='ra', fill=colors['muted'])
+    draw.text((width - margin, 119), '点击音符编辑', font=small, anchor='ra', fill=colors['muted'])
     hitboxes = []
     locs = {}
     invalid_bars = set()
@@ -173,9 +224,9 @@ def render_score(score: Score, bars_per_row: int = 3, selected: tuple[int, int] 
                 draw.rounded_rectangle((bounds[0] - 3, bounds[1] - 4, bounds[2] + 3, bounds[3] + 4),
                                        radius=8, fill=colors['selected_fill'], outline=colors['selected_line'], width=3)
             ornament_symbols = {
-                'tr': 'tr', 'mordent': 'm', 'lower_mordent': 'm↓',
-                'turn': '∽', 'staccato': '·', 'accent': '>',
-                'tenuto': '—', 'tremolo': '///',
+                'tr': 'tr', 'mordent': 'm', 'lower_mordent': 'm-',
+                'turn': '~', 'staccato': '·', 'accent': '>',
+                'tenuto': '-', 'tremolo': '///',
             }
             if n.ornament:
                 draw.text((cx + 19, top + 12), ornament_symbols.get(n.ornament, n.ornament),

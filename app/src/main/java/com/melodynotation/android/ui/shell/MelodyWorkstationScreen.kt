@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -160,6 +161,7 @@ fun MelodyWorkstationScreen(
                 DesktopIconRail(
                     sidebarVisible = wideSidebarVisible,
                     onToggleSidebar = { wideSidebarVisible = !wideSidebarVisible },
+                    onOpenTranscribe = viewModel::openAudioTranscribeSheet,
                     onOpenHelp = viewModel::openHelpSheet,
                     onOpenSettings = viewModel::openSettings,
                 )
@@ -282,6 +284,25 @@ fun MelodyWorkstationScreen(
             harmonyState = uiState.harmonyState,
             onSelectTopic = viewModel::selectHarmonyTopic,
             onDismiss = viewModel::closeHelpSheet,
+        )
+    }
+
+    if (uiState.showAudioTranscribeSheet) {
+        val activeScore = uiState.activeTab?.scoreDoc
+        AudioTranscribeSheet(
+            state = uiState.audioTranscribeState,
+            hasActiveScoreTab = uiState.activeTab?.kind == "jianpu",
+            defaultKey = activeScore?.key ?: "C",
+            defaultBpm = activeScore?.bpm ?: 120,
+            defaultNumerator = activeScore?.numerator ?: 4,
+            defaultDenominator = activeScore?.denominator ?: 4,
+            onStartRecording = viewModel::startMicTranscribeRecording,
+            onStopAndTranscribe = viewModel::stopAndTranscribeMicRecording,
+            onCancelRecording = viewModel::cancelMicTranscribeRecording,
+            onApplyNewScore = viewModel::applyTranscribedAsNewScore,
+            onApplyToActiveScore = viewModel::applyTranscribedToActiveScore,
+            onClearResult = viewModel::clearAudioTranscribeResult,
+            onDismiss = viewModel::closeAudioTranscribeSheet,
         )
     }
 
@@ -408,6 +429,7 @@ fun MelodyWorkstationScreen(
 private fun DesktopIconRail(
     sidebarVisible: Boolean,
     onToggleSidebar: () -> Unit,
+    onOpenTranscribe: () -> Unit,
     onOpenHelp: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -425,6 +447,14 @@ private fun DesktopIconRail(
                 imageVector = Icons.Default.Menu,
                 contentDescription = "展开或收起项目侧栏",
                 tint = if (sidebarVisible) palette.accent else palette.secondary,
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        IconButton(onClick = onOpenTranscribe) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = "听音识谱",
+                tint = palette.accent,
             )
         }
         Spacer(modifier = Modifier.weight(1f))
@@ -930,6 +960,32 @@ private fun WorkstationMainColumn(
                     }
                 },
                 actions = {
+                    // Prominent Audio-to-Score (听音识谱) entry point
+                    Surface(
+                        onClick = viewModel::openAudioTranscribeSheet,
+                        color = palette.selected,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.padding(end = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Mic,
+                                contentDescription = "听音识谱",
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "识谱",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accent,
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = viewModel::undoActiveTab,
                         enabled = activeTab?.canUndo == true,

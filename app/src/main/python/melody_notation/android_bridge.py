@@ -58,6 +58,7 @@ from .arrangement import (
 from .timeline_ops import split_clip
 from .preview_engine import render_preview
 from .performance import PerformanceSession
+from .audio_to_score import transcribe_wav_to_jianpu
 from .workspace import MANIFEST, ProjectWorkspace, WorkspaceError
 from .wav_io import float_to_pcm16_bytes
 from . import harmony
@@ -1150,6 +1151,26 @@ def export_recorded_midi(session_id: str, instrument: str, output_mid: str) -> s
             'note_count': note_count,
             'size_bytes': written.stat().st_size,
         })
+    except Exception as exc:
+        return _err(exc)
+
+
+# =============================================================================
+# 8. Audio-to-Score (听音识谱 / On-Device Pitch Tracking)
+# =============================================================================
+
+def transcribe_audio_to_jianpu(wav_path: str, title: str, key: str, bpm: int,
+                               numerator: int, denominator: int) -> str:
+    try:
+        result = transcribe_wav_to_jianpu(
+            wav_path,
+            title=str(title or '听音识谱草稿'),
+            key=str(key or 'C'),
+            bpm=int(bpm),
+            numerator=int(numerator),
+            denominator=int(denominator),
+        )
+        return _ok(result)
     except Exception as exc:
         return _err(exc)
 

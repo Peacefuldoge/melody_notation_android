@@ -5,10 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melodynotation.android.audio.AndroidMidiInputManager
 import com.melodynotation.android.audio.LiveNoteAudioEngine
+import com.melodynotation.android.audio.MicrophoneRecorder
 import com.melodynotation.android.audio.MidiInputStatus
 import com.melodynotation.android.audio.PlaybackState
 import com.melodynotation.android.audio.PreviewAudioPlayer
 import com.melodynotation.android.bridge.ArrangementDocument
+import com.melodynotation.android.bridge.AudioTranscribeResult
 import com.melodynotation.android.bridge.DrumDocument
 import com.melodynotation.android.bridge.DrumKitInfo
 import com.melodynotation.android.bridge.DrumVoiceInfo
@@ -77,6 +79,15 @@ data class HarmonyReaderState(
     val isLoading: Boolean = false,
 )
 
+data class AudioTranscribeUiState(
+    val isRecording: Boolean = false,
+    val isProcessing: Boolean = false,
+    val amplitude: Float = 0f,
+    val elapsedMs: Long = 0L,
+    val lastResult: AudioTranscribeResult? = null,
+    val errorMessage: String? = null,
+)
+
 data class WorkspaceUiState(
     val isInitializing: Boolean = true,
     val themeId: MelodyThemeId = MelodyThemeId.LIGHT,
@@ -97,6 +108,8 @@ data class WorkspaceUiState(
     val midiStatus: MidiInputStatus = MidiInputStatus(),
     val showHelpSheet: Boolean = false,
     val showSettingsDialog: Boolean = false,
+    val showAudioTranscribeSheet: Boolean = false,
+    val audioTranscribeState: AudioTranscribeUiState = AudioTranscribeUiState(),
     val harmonyState: HarmonyReaderState = HarmonyReaderState(),
     val statusMessage: String? = null,
 ) {
@@ -159,7 +172,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val previewPlayer = PreviewAudioPlayer()
     private val liveAudioEngine = LiveNoteAudioEngine()
+    private val microphoneRecorder = MicrophoneRecorder()
     private val midiInputManager = AndroidMidiInputManager(appContext)
+    private var micObserveJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         WorkspaceUiState(
@@ -355,6 +370,188 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun closeHelpSheet() {
         _uiState.update { it.copy(showHelpSheet = false) }
+    }
+
+    // =========================================================================
+    // Audio-to-Score (听音识谱)
+    // =========================================================================
+
+    fun openAudioTranscribeSheet() {
+        _uiState.update {
+            it.copy(
+                showAudioTranscribeSheet = true,
+                audioTranscribeState = AudioTranscribeUiState(),
+            )
+        }
+        startObservingMicRecorder()
+    }
+
+    fun closeAudioTranscribeSheet() {
+        microphoneRecorder.cancel()
+        _uiState.update {
+            it.copy(
+                showAudioTranscribeSheet = false,
+                audioTranscribeState = AudioTranscribeUiState(),
+            )
+        }
+    }
+
+    fun clearAudioTranscribeResult() {
+        _uiState.update {
+            it.copy(audioTranscribeState = AudioTranscribeUiState())
+        }
+    }
+
+    private fun startObservingMicRecorder() {
+        if (micObserveJob?.isActive == true) return
+        micObserveJob = viewModelScope.launch {
+            launch {
+                microphoneRecorder.isRecording.collect { rec ->
+                    _uiState.update {
+                        it.copy(audioTranscribeState = it.audioTranscribeState.copy(isRecording = rec))
+                    }
+                }
+            }
+            launch {
+                microphoneRecorder.amplitude.collect { amp ->
+                    _uiState.update {
+                        it.copy(audioTranscribeState = it.audioTranscribeState.copy(amplitude = amp))
+                    }
+                }
+            }
+            launch {
+                microphoneRecorder.elapsedMs.collect { ms ->
+                    _uiState.update {
+                        it.copy(audioTranscribeState = it.audioTranscribeState.copy(elapsedMs = ms))
+                    }
+                }
+            }
+            launch {
+                microphoneRecorder.error.collect { err ->
+                    if (err != null) {
+                        _uiState.update {
+                            it.copy(audioTranscribeState = it.audioTranscribeState.copy(errorMessage = err))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun startMicTranscribeRecording() {
+        startObservingMicRecorder()
+        val wavFile = File(previewCacheDir, "mic_transcribe_input.wav")
+        _uiState.update {
+            it.copy(
+                audioTranscribeState = it.audioTranscribeState.copy(
+                    errorMessage = null,
+                    lastResult = null,
+                    elapsedMs = 0L,
+                )
+            )
+        }
+        microphoneRecorder.start(wavFile)
+    }
+
+    fun cancelMicTranscribeRecording() {
+        microphoneRecorder.cancel()
+    }
+
+    fun stopAndTranscribeMicRecording(
+        key: String,
+        bpm: Int,
+        numerator: Int,
+        denominator: Int,
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    audioTranscribeState = it.audioTranscribeState.copy(
+                        isRecording = false,
+                        isProcessing = true,
+                        errorMessage = null,
+                    )
+                )
+            }
+            val wavFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                microphoneRecorder.stopAndAwaitFile()
+            }
+            if (wavFile == null) {
+                _uiState.update {
+                    it.copy(
+                        audioTranscribeState = it.audioTranscribeState.copy(
+                            isProcessing = false,
+                            errorMessage = "未捕获到有效录音，请重试。",
+                        )
+                    )
+                }
+                return@launch
+            }
+            val title = "听音识谱_${java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date())}"
+            PythonBridge.transcribeAudioToJianpu(
+                wavPath = wavFile.absolutePath,
+                title = title,
+                key = key,
+                bpm = bpm,
+                numerator = numerator,
+                denominator = denominator,
+            ).onSuccess { result ->
+                _uiState.update {
+                    it.copy(
+                        audioTranscribeState = it.audioTranscribeState.copy(
+                            isProcessing = false,
+                            lastResult = result,
+                            errorMessage = null,
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        audioTranscribeState = it.audioTranscribeState.copy(
+                            isProcessing = false,
+                            errorMessage = err.message ?: "听音识谱失败",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyTranscribedAsNewScore() {
+        val result = _uiState.value.audioTranscribeState.lastResult ?: return
+        val project = _uiState.value.activeProject ?: return
+        val relPath = "${result.title}.jianpu"
+        viewModelScope.launch {
+            PythonBridge.createDocument(project.path, relPath, "jianpu")
+                .onSuccess { created ->
+                    PythonBridge.saveScore(created.fullPath, result.sourceText)
+                        .onSuccess {
+                            refreshProjectTree(project.path)
+                            openDocument(
+                                TreeNode(
+                                    relativePath = created.relativePath,
+                                    name = created.name,
+                                    kind = "jianpu",
+                                    fullPath = created.fullPath,
+                                )
+                            )
+                            closeAudioTranscribeSheet()
+                            emitMessage("已生成简谱：${created.name}（${result.noteCount} 音符）")
+                        }
+                        .onFailure { emitMessage("写入简谱失败：${it.message}") }
+                }
+                .onFailure { emitMessage("创建简谱失败：${it.message}") }
+        }
+    }
+
+    fun applyTranscribedToActiveScore() {
+        val result = _uiState.value.audioTranscribeState.lastResult ?: return
+        val active = _uiState.value.activeTab ?: return
+        if (active.kind != "jianpu") return
+        scoreActionsFor(active.filePath).onApplySourceText(result.sourceText)
+        closeAudioTranscribeSheet()
+        emitMessage("已将 ${result.noteCount} 个识别音符写入当前简谱（可撤销）")
     }
 
     fun selectHarmonyTopic(topicId: String) {
@@ -2006,6 +2203,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
         renderJobs.values.forEach { it.cancel() }
         renderJobs.clear()
+        micObserveJob?.cancel()
+        microphoneRecorder.cancel()
         previewPlayer.release()
         liveAudioEngine.release()
         midiInputManager.release()

@@ -406,6 +406,20 @@ object PythonBridge {
         callJson("export_recorded_midi", sessionId, instrument, outputMid)
 
     // =========================================================================
+    // 8. Audio-to-Score (听音识谱)
+    // =========================================================================
+
+    suspend fun transcribeAudioToJianpu(
+        wavPath: String,
+        title: String,
+        key: String,
+        bpm: Int,
+        numerator: Int,
+        denominator: Int,
+    ): Result<AudioTranscribeResult> =
+        callJson("transcribe_audio_to_jianpu", wavPath, title, key, bpm, numerator, denominator)
+
+    // =========================================================================
     // 7. Harmony & Help
     // =========================================================================
 
