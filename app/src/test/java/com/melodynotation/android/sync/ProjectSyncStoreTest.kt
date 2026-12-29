@@ -30,12 +30,18 @@ class ProjectSyncStoreTest {
         var revoked = false
         var corruptUpload = false
         var failMarker = false
+        var revokeOnMarkerRead = false
+        var fullAfterPack = false
+        override fun requirePersistentAccess() {
+            if (revoked) throw SecurityException("permission lost")
+        }
         override fun names(): Set<String> {
             if (revoked) throw SecurityException("permission lost")
             return files.keys.toSet()
         }
         override fun read(name: String): InputStream {
             reads += name
+            if (revokeOnMarkerRead && name.endsWith(".ready")) throw SecurityException("revoked during verification")
             return files.getValue(name).inputStream()
         }
         override fun create(name: String): OutputStream {
@@ -43,6 +49,7 @@ class ProjectSyncStoreTest {
             writes += name
             files[name] = byteArrayOf()
             if (name.endsWith(".ready") && failMarker) throw IOException("provider disconnected")
+            if (name.endsWith(".ready") && fullAfterPack) throw IOException("ENOSPC")
             return object : ByteArrayOutputStream() {
                 override fun close() {
                     files[name] = if (name.endsWith(".melodypack") && corruptUpload) byteArrayOf(0)
@@ -101,6 +108,93 @@ class ProjectSyncStoreTest {
         val remote = FakeTree()
         assertThrows(Exception::class.java) { ProjectSyncStore(local).upload(remote, project) }
         assertTrue(remote.writes.isEmpty())
+    }
+
+    @Test fun offlineOrLoadingEmptyCloudListingBlocksEvenFirstPublication() {
+        val local = temp.newFolder()
+        save(local)
+        val remote = FakeTree()
+        var offline = true
+        var loading = false
+        val cloud = object : SyncFolder by remote {
+            override fun names(): Set<String> {
+                requireCompleteListing(loading, offline)
+                return remote.names()
+            }
+        }
+        val store = ProjectSyncStore(local)
+        assertThrows(IllegalStateException::class.java) { store.upload(cloud, project) }
+        loading = true
+        offline = false
+        assertThrows(IllegalStateException::class.java) { store.upload(cloud, project) }
+        assertTrue(remote.writes.isEmpty())
+        assertEquals(1, store.pending(project))
+        loading = false
+        store.upload(cloud, project)
+        assertEquals(2, remote.writes.size)
+        assertEquals(0, store.pending(project))
+    }
+
+    @Test fun remoteReusingAnExistingNameWithDifferentContentCannotReplaceTheMirror() {
+        val local = temp.newFolder()
+        val remote = FakeTree()
+        val store = ProjectSyncStore(local)
+        for (stem in listOf(name, name.replace(revision, "e".repeat(32)))) {
+            remote.files["$stem.melodypack"] = bytes
+            remote.files["$stem.ready"] = ready
+        }
+        store.download(remote, project)
+        val changed = ByteArray(bytes.size)
+        val digest = MessageDigest.getInstance("SHA-256").digest(changed).joinToString("") { "%02x".format(it) }
+        remote.files["$name.melodypack"] = changed
+        remote.files["$name.ready"] = String(ready).replace(sha, digest).toByteArray()
+        assertThrows(IllegalStateException::class.java) { store.download(remote, project) }
+        assertArrayEquals(bytes, File(local, "$name.melodypack").readBytes())
+        assertArrayEquals(ready, File(local, "$name.ready").readBytes())
+        assertEquals(0, store.pending(project))
+        assertTrue(remote.writes.isEmpty())
+    }
+
+    @Test fun revokedAfterReadyCloseCanRetryWithoutLosingAuthorshipOfTheHead() {
+        val local = temp.newFolder()
+        val remote = FakeTree()
+        val old = name.replace(revision, "e".repeat(32))
+        save(local)
+        remote.revokeOnMarkerRead = true
+        // The provider accepted both files before revoking access on verification.
+        assertThrows(SecurityException::class.java) { ProjectSyncStore(local).upload(remote, project) }
+        assertEquals(1, ProjectSyncStore(local).pending(project))
+        assertEquals(2, remote.files.size)
+        remote.revokeOnMarkerRead = false
+        val resumed = ProjectSyncStore(local)
+        resumed.upload(remote, project)
+        assertEquals(0, resumed.pending(project))
+        assertEquals(2, remote.files.size)
+        remote.files["$old.melodypack"] = bytes
+        remote.files["$old.ready"] = ready
+        resumed.download(remote, project)
+        assertEquals(4, remote.files.size)
+        val lost = remote.files.keys.single { revision in it && it.endsWith(".ready") }
+        remote.files.remove(lost)
+        resumed.ensureHead(remote, project, revision, allowPrivate = false)
+        assertEquals(5, remote.files.size)
+        assertTrue(remote.files.any { revision in it.key && it.key.endsWith(".ready") && it.value.contentEquals(ready) })
+    }
+
+    @Test fun insufficientCloudSpaceKeepsQueueAndPartialFileIntact() {
+        val local = temp.newFolder()
+        save(local)
+        val remote = FakeTree()
+        remote.fullAfterPack = true
+        assertThrows(IOException::class.java) { ProjectSyncStore(local).upload(remote, project) }
+        assertEquals(1, ProjectSyncStore(local).pending(project))
+        val failed = remote.files.toMap()
+        remote.fullAfterPack = false
+        ProjectSyncStore(local).upload(remote, project)
+        assertEquals(0, ProjectSyncStore(local).pending(project))
+        assertArrayEquals(bytes, File(local, "$name.melodypack").readBytes())
+        failed.forEach { (path, data) -> assertArrayEquals(data, remote.files[path]) }
+        assertEquals(1, remote.files.count { it.key.endsWith(".ready") && it.value.contentEquals(ready) })
     }
 
     @Test fun lateMarkerDownloadIsValidatedOnceAndNeverRepublished() {

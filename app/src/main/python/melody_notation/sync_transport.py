@@ -105,6 +105,9 @@ def markers(folder: Path, project: str = "") -> tuple[list, list[str]]:
                     or not re.fullmatch("[0-9a-f]{64}", data["sha256"])):
                 raise ValueError("标记格式不正确")
             records.append((match[1], match[2], path.with_suffix(".melodypack"), data))
+        except PermissionError:
+            # A partial listing is not evidence that this directory is safe to publish to.
+            raise
         except (OSError, KeyError, ValueError, TypeError, RecursionError):
             issues.append(f"已忽略不完整的完成标记 {path.name}")
     return sorted(records), issues

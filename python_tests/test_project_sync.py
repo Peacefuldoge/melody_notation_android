@@ -306,6 +306,13 @@ def test_ignore_partial_damage_and_retry_without_publishing_private_files(pair):
     marker.write_bytes(b"{")
     assert not command(right)["token"]
     marker.write_bytes(marker_bytes)
+    # A cloud service may deliver the completion marker before the package.
+    # Never report convergence or apply anything based on that marker alone.
+    delayed = pack.rename(pack.with_suffix(".waiting"))
+    waiting = command(right)
+    assert waiting["status"] == "warning" and not waiting["token"]
+    assert waiting["pending"] == 0 and music(right) == before
+    delayed.rename(pack)
     pack.write_bytes(valid[:-3])
     assert not command(right)["token"] and music(right) == before
     pack.write_bytes(valid)

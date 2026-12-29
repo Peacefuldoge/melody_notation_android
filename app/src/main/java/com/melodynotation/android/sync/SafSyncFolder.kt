@@ -7,6 +7,11 @@ import android.provider.DocumentsContract.Document
 import java.io.InputStream
 import java.io.OutputStream
 
+internal fun requireCompleteListing(loading: Boolean, hasError: Boolean) {
+    check(!hasError) { "无法读取共享目录，请检查网络或云盘状态后重试" }
+    check(!loading) { "目录仍在加载，请稍后重试" }
+}
+
 /** Access only direct children of the tree chosen in the system picker. */
 internal class SafSyncFolder(
     private val resolver: ContentResolver,
@@ -15,6 +20,13 @@ internal class SafSyncFolder(
     private val parentId = DocumentsContract.getTreeDocumentId(tree)
     private val children = mutableMapOf<String, Uri>()
     private val ids = mutableSetOf<String>()
+
+    override fun requirePersistentAccess() {
+        val allowed = resolver.persistedUriPermissions.any {
+            it.uri == tree && it.isReadPermission && it.isWritePermission
+        }
+        if (!allowed) throw SecurityException("共享目录缺少持久读写权限")
+    }
 
     override fun names(): Set<String> {
         val listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
@@ -31,7 +43,11 @@ internal class SafSyncFolder(
                 val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
                 check(children.put(name, uri) == null) { "共享目录有重名的同步文件，请先核对" }
             }
-            check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "目录仍在加载，请稍后重试" }
+            val extras = it.extras
+            requireCompleteListing(
+                loading = extras.getBoolean(DocumentsContract.EXTRA_LOADING),
+                hasError = extras.containsKey(DocumentsContract.EXTRA_ERROR),
+            )
         }
         return children.keys.toSet()
     }
@@ -42,6 +58,7 @@ internal class SafSyncFolder(
     }
 
     override fun create(name: String): OutputStream {
+        requirePersistentAccess()
         check(name !in children) { "共享文件已存在，已阻止覆盖" }
         val directory = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
         val uri = DocumentsContract.createDocument(resolver, directory, "application/octet-stream", name)

@@ -10,6 +10,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
 
@@ -29,7 +30,11 @@ class ProjectSyncServiceTest {
     private val folder = object : SyncFolder {
         var denied = false
         var writable = false
+        var outOfSpace = false
         val files = mutableMapOf<String, ByteArray>()
+        override fun requirePersistentAccess() {
+            if (denied) throw SecurityException("revoked")
+        }
         override fun names(): Set<String> {
             if (denied) throw SecurityException("revoked")
             return files.keys
@@ -37,6 +42,7 @@ class ProjectSyncServiceTest {
         override fun read(name: String): InputStream = files.getValue(name).inputStream()
         override fun create(name: String): OutputStream {
             check(writable && name !in files) { "Unexpected transfer" }
+            if (outOfSpace && name.endsWith(".ready")) throw IOException("write failed", IOException("ENOSPC"))
             return object : ByteArrayOutputStream() {
                 override fun close() { files[name] = toByteArray() }
             }
@@ -99,6 +105,43 @@ class ProjectSyncServiceTest {
         assertFalse("refresh" in commands)
     }
 
+    @Test fun revokedGrantQueuesBeforeCheckingAndDoesNotRelyOnTransientPickerAccess() = runBlocking {
+        val privateDir = temp.newFolder()
+        val mirror = syncMirror(privateDir, root, tree).also { it.mkdirs() }
+        File(mirror, ".tree").writeText(tree)
+        var persistent = false
+        val commands = mutableListOf<String>()
+        val transient = object : SyncFolder by folder {
+            override fun requirePersistentAccess() {
+                commands += "grant"
+                if (!persistent) throw SecurityException("only a temporary grant remains")
+            }
+        }
+        folder.writable = true
+        val service = ProjectSyncService(
+            privateDir, temp.newFolder(), open = { transient }, persist = { persistent = true },
+        ) { _, action, _ ->
+            commands += action
+            if (action == "refresh" && !File(mirror, "${stem(head)}.ready").exists()) {
+                File(mirror, "${stem(head)}.melodypack").writeBytes(bytes)
+                File(mirror, "${stem(head)}.ready").writeBytes(marker)
+            }
+            SyncReport(enabled = true, projectId = project, revisionId = head,
+                status = "idle", message = "已同步", folder = mirror.absolutePath)
+        }
+        val blocked = service.refresh(root)
+        assertEquals(listOf("status", "refresh", "grant"), commands)
+        assertEquals("queued", blocked.report.status)
+        assertEquals(1, blocked.report.pending)
+        assertTrue(blocked.problem.contains("重新授权"))
+        assertTrue(folder.files.isEmpty())
+        val resumed = service.reauthorize(root, tree)
+        assertEquals(0, resumed.report.pending)
+        assertTrue(resumed.problem, resumed.problem.isEmpty())
+        assertEquals(2, folder.files.size)
+        assertArrayEquals(bytes, folder.files.values.single { it.contentEquals(bytes) })
+    }
+
     @Test fun discoveryReadsOnlyBoundedMarkersAndDoesNotUploadOrCollectPacks() = runBlocking {
         val cache = temp.newFolder()
         val stem = "melody-$project-${"c".repeat(32)}-${"b".repeat(32)}"
@@ -155,6 +198,30 @@ class ProjectSyncServiceTest {
         assertEquals(5, folder.files.size)
     }
 
+    @Test fun cloudMarkerBeforePayloadWarnsWithoutReplacingOrEchoing() = runBlocking {
+        val service = boundService(received = true)
+        val incoming = stem("d".repeat(32))
+        folder.files["$incoming.ready"] = marker
+        val result = service.refresh(root)
+        assertEquals("warning", result.report.status)
+        assertEquals(0, result.report.pending)
+        assertFalse(result.report.reviewable)
+        assertFalse(File(result.report.folder, "$incoming.ready").exists())
+        assertEquals(5, folder.files.size)
+        folder.files["$incoming.melodypack"] = bytes
+        val arrived = service.refresh(root)
+        assertTrue(arrived.problem, arrived.problem.isEmpty())
+        assertArrayEquals(bytes, File(arrived.report.folder, "$incoming.melodypack").readBytes())
+        assertEquals(6, folder.files.size)
+    }
+
+    @Test fun catalogReportsMarkerWithoutPayloadAndSkipsPartialProject() {
+        val staging = temp.newFolder()
+        folder.files["${stem(head)}.ready"] = marker
+        assertEquals(1, stageSyncCatalog(folder, staging).size)
+        assertTrue(staging.list().isNullOrEmpty())
+    }
+
     @Test fun missingReceivedHeadPausesWithoutEchoEvenWithAnOlderValidRevision() = runBlocking {
         val service = boundService(received = true)
         folder.files.remove("${stem(head)}.ready")
@@ -175,6 +242,27 @@ class ProjectSyncServiceTest {
         assertTrue(result.problem.contains("历史版本"))
         assertNotEquals("idle", result.report.status)
         assertTrue(folder.files.isEmpty())
+    }
+
+    @Test fun lowSpaceDuringMarkerCreationGivesActionableWarningAndRetainsQueue() = runBlocking {
+        var current = head
+        val service = boundService(received = false) { current }
+        val mirror = File(service.status(root).folder)
+        current = "f".repeat(32)
+        File(mirror, "${stem(current)}.melodypack").writeBytes(bytes)
+        File(mirror, "${stem(current)}.ready").writeBytes(marker)
+        folder.outOfSpace = true
+        val failed = service.refresh(root)
+        assertEquals(1, failed.report.pending)
+        assertEquals("queued", failed.report.status)
+        assertTrue(failed.problem, failed.problem.contains("存储空间"))
+        val before = folder.files.toMap()
+        assertEquals(5, before.size)
+        folder.outOfSpace = false
+        val recovered = service.refresh(root)
+        assertEquals(0, recovered.report.pending)
+        assertTrue(recovered.problem, recovered.problem.isEmpty())
+        before.forEach { (path, data) -> assertArrayEquals(data, folder.files[path]) }
     }
 
     @Test fun interruptedRepairLeavesTruncatedAttemptIntactAndRetriesOnce() = runBlocking {

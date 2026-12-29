@@ -125,21 +125,33 @@ def _undo(root, work, journal):
         _install(parked, live)
 
 
+def recovery_pending(cache: Path) -> bool:
+    return (cache / "journal.json").exists() or (cache / "rollback.json").exists()
+
+
 def recover(root: Path, cache: Path, commit: str) -> bool:
     path = cache / "journal.json"
-    if not path.exists():
+    restored = cache / "rollback.json"
+    if restored.exists():
+        if path.exists():
+            raise ValueError(f"存在两份同步恢复记录，请保留工程与备份：{cache}")
+        path = restored
+    elif not path.exists():
         return False
+    _check_link(path)
     journal = json.loads(path.read_text(encoding="utf8"))
     txn = require_id(journal["id"])
     work = root / (".melody-apply-" + txn)
     _check_link(work)
-    if txn != commit and journal["prepared"]:
+    if path != restored and txn != commit and journal["prepared"]:
         if not work.is_dir():
             raise ValueError(f"缺少同步回退目录，请保留工程与备份：{cache}")
         _undo(root, work, journal)
-        # A subsequent interruption during cleanup must not undo twice.
-        journal["prepared"] = False
-        atomic_write_text(path, json.dumps(journal))
+        # Mark rollback complete before cleanup, even when the failed commit
+        # left no space for a second copy of the journal. If rename itself
+        # fails, the original journal still permits another recovery attempt.
+        path.rename(restored)
+        path = restored
     _cleanup(work, journal["entries"])
     path.unlink()
     return True
@@ -160,7 +172,7 @@ def switch(root: Path, cache: Path, before: dict, after: dict, archive: Path,
                "created_dirs": sorted(new_dirs - old_dirs),
                "removed_dirs": sorted(old_dirs - new_dirs)}
     path = cache / "journal.json"
-    if path.exists() or os.path.lexists(work):
+    if recovery_pending(cache) or os.path.lexists(work):
         raise ValueError("上次同步仍需恢复")
     atomic_write_text(path, json.dumps(journal))
     try:

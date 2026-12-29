@@ -14,6 +14,8 @@ import java.util.UUID
 
 /** SAF is not a filesystem: a failed create may leave a visible, incomplete document. */
 internal interface SyncFolder {
+    /** The picker may display a catalog with a temporary grant, but syncing needs durable access. */
+    fun requirePersistentAccess()
     fun names(): Set<String>
     fun read(name: String): InputStream
     /** Return a newly created document or fail. Never open an existing document for write. */
@@ -65,10 +67,18 @@ private data class Transfer(
     }
 }
 
-private fun pairs(names: Set<String>, project: String? = null): List<MatchResult> =
+private fun pairs(
+    names: Set<String>,
+    project: String? = null,
+    issues: MutableList<String>? = null,
+): List<MatchResult> =
     names.mapNotNull { markerName.matchEntire(it) }.filter {
-        (project == null || it.groupValues[1] == project) &&
-            it.value.removeSuffix(".ready") + ".melodypack" in names
+        if (project != null && it.groupValues[1] != project) return@filter false
+        // A provider may list the completion marker first. Never report an idle sync
+        // while a newly announced payload is still unavailable.
+        val complete = it.value.removeSuffix(".ready") + ".melodypack" in names
+        if (!complete) issues?.add("已收到完成标记，工程包尚未到达，请稍后重试")
+        complete
     }
 
 private fun transfer(match: MatchResult, input: InputStream): Transfer {
@@ -91,7 +101,7 @@ private fun transfer(match: MatchResult, input: InputStream): Transfer {
 /** Cache only markers for the chooser. Never download other projects' payloads. */
 internal fun stageSyncCatalog(remote: SyncFolder, staging: File): List<String> {
     val issues = mutableListOf<String>()
-    for (pair in pairs(remote.names())) {
+    for (pair in pairs(remote.names(), issues = issues)) {
         try {
             val item = transfer(pair, remote.read(pair.value))
             File(staging, pair.value).writeBytes(item.bytes)
@@ -120,7 +130,7 @@ internal class ProjectSyncStore(private val mirror: File) {
 
     private fun local(project: String, issues: MutableList<String>? = null): List<Transfer> {
         val names = checkNotNull(mirror.list()) { "无法读取同步暂存区" }.toSet()
-        return pairs(names, project).mapNotNull { match ->
+        return pairs(names, project, issues).mapNotNull { match ->
             try {
                 transfer(match, File(mirror, match.value).inputStream())
             } catch (_: IllegalArgumentException) {
@@ -166,7 +176,7 @@ internal class ProjectSyncStore(private val mirror: File) {
     fun download(remote: SyncFolder, project: String): List<String> {
         val issues = mutableListOf<String>()
         val known = local(project, issues).associateBy { it.key }.toMutableMap()
-        val entries = pairs(remote.names(), project)
+        val entries = pairs(remote.names(), project, issues)
         var verified = false
         for (match in entries) {
             try {
@@ -213,7 +223,10 @@ internal class ProjectSyncStore(private val mirror: File) {
         for (item in queued) {
             val complete = hasVerifiedPair(remote, published[item.revision].orEmpty(), setOf(item.key))
             if (!complete) publish(remote, item)
-            acknowledge(item, sent = !complete)
+            // The outbox contains locally authored versions. A download records its
+            // receipt before exposing a marker. A verified retry after interruption
+            // must retain authorship even when the previous upload reached SAF.
+            acknowledge(item, sent = true)
         }
     }
 

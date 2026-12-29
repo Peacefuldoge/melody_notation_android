@@ -14,7 +14,7 @@ from uuid import uuid4
 from . import sync_transport as transport
 from .project_bundle import pack_project
 from .project_io import _write_bytes, atomic_write_text
-from .sync_transaction import _install, disk_fingerprint, fingerprint, recover
+from .sync_transaction import _install, disk_fingerprint, fingerprint, recover, recovery_pending
 from .sync_transport import require_id
 
 # Project folders carry only an opaque device-local key. A downloaded project
@@ -89,7 +89,7 @@ def read_state(cache: Path) -> dict:
 
 def recover_project(root: Path) -> None:
     cache = device_path(root)
-    if cache and (cache / "journal.json").exists():
+    if cache and recovery_pending(cache):
         with lock(cache):
             recover(root, cache, read_state(cache).get("commit", ""))
 
@@ -136,21 +136,73 @@ class Store:
             "authored": previous.get("authored", not shared),
         }
 
-    def snapshot(self, root, parents):
-        revision = uuid4().hex
-        if len(parents) == 2:
+    def _capture_id(self, parents, capture):
+        contents, directories = capture
+        fields = [self.cache.name, self.pid, parents, contents, sorted(directories)]
+        return sha256(json.dumps(fields, sort_keys=True).encode("utf8")).hexdigest()[:32]
+
+    def find_interrupted_captures(self):
+        """Offer intact local captures that never made it into the outbox.
+
+        Only look on explicit backup requests. Listing works even if there
+        is still no room to write state. Never publish these as new edits.
+        """
+        for path in self.directory.glob("*.melodypack"):
+            rev = path.stem
+            if rev in self.history or not transport.ID.fullmatch(rev):
+                continue
+            try:
+                digest = transport.checksum(path)
+                report = transport.verify(path, self.pid, rev)
+                parents = report["parents"]
+                if len(parents) > 1 or any(p not in self.history for p in parents):
+                    continue
+                if rev != self._capture_id(parents, fingerprint(report)):
+                    continue
+                created = datetime.fromtimestamp(path.stat().st_mtime)
+            except (ValueError, OSError, OverflowError):
+                # Leave incomplete or foreign files untouched and keep other backups accessible.
+                continue
+            self.remember(report, digest, shared=False)
+            self.history[rev]["interrupted"] = True
+            self.channel["backups"].append({
+                "revision_id": rev, "name": report["name"] + "（本机未发出）",
+                "created": created.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+
+    def snapshot(self, root, parents, *, capture=None):
+        if capture is not None:
+            # A failed queue write can leave a complete, unique private copy.
+            # Address only our own capture of this exact tree and parent, never
+            # a peer's unregistered package or an unconfirmed merge.
+            revision = self._capture_id(parents, capture)
+            target = self.path(revision)
+            if target.exists():
+                digest = transport.checksum(target)
+                report = transport.verify(target, self.pid, revision)
+                previous = self.history.get(revision)
+                if (previous and (not previous.get("interrupted") or previous["sha256"] != digest)
+                        or report["parents"] != parents or fingerprint(report) != capture):
+                    raise ValueError("待发快照与本地记录不符，请保留原件")
+                self.remember(report, digest, shared=False)
+                return report
+        elif len(parents) == 2:
             # Concurrent confirmations of the same merge must converge. Distinct
             # outcomes or histories still generate separate branches for review.
             parents = sorted(parents)
             contents, directories = disk_fingerprint(root)
             fields = [self.pid, parents, contents, sorted(directories)]
             revision = sha256(json.dumps(fields, sort_keys=True).encode("utf8")).hexdigest()[:32]
+        else:
+            revision = uuid4().hex
         with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
             archive = pack_project(root, Path(tmp) / "snapshot", {
                 "project_id": self.pid, "revision_id": revision, "parents": parents,
                 "reproducible": len(parents) == 2,
             })
             report = transport.verify(archive, self.pid, revision)
+            if capture is not None and fingerprint(report) != capture:
+                raise ValueError("生成待发快照时本地工程已改变，请重新检查")
             target = self.path(revision)
             if target.exists():
                 # Retrying a merge after a failed local switch can revisit its ID.
@@ -164,9 +216,10 @@ class Store:
 
     def capture_local(self):
         """Persist a new head and outbox before touching a possibly offline provider."""
-        if self.head and disk_fingerprint(self.root) == fingerprint(self.inspect(self.head)):
+        current = disk_fingerprint(self.root)
+        if self.head and current == fingerprint(self.inspect(self.head)):
             return
-        report = self.snapshot(self.root, [self.head] if self.head else [])
+        report = self.snapshot(self.root, [self.head] if self.head else [], capture=current)
         self.channel["head"] = report["revision_id"]
         self.channel.pop("offer", None)
         if not self.channel["joining"]:
@@ -193,6 +246,8 @@ class Store:
                 if (transport.regular_size(path, transport.MAX_TOTAL) != size
                         or transport.checksum(path) != digest):
                     continue
+            except PermissionError:
+                raise
             except (OSError, ValueError):
                 continue
             if older and latest:
@@ -226,6 +281,8 @@ class Store:
                     continue
             try:
                 report = transport.receive(source, marker, self.path(rev), pid, rev)
+            except PermissionError:
+                raise
             except (OSError, ValueError) as exc:
                 issues.append(f"未接收 {source.name} · {exc}")
                 continue

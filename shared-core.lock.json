@@ -1,6 +1,6 @@
 {
   "version": "1.3.0",
-  "desktop_commit": "2cc3b593bb29cc7a455231a2cb7c54962506d315",
+  "desktop_commit": "189cce1f36f3f2951554a012015c54c94d5ac98f",
   "sha256": {
     "core.py": "d3664481b92e23f9133bd396caaf475654ff87a7e303cd3ca0ba0275f915faec",
     "timeline_ops.py": "fc93bea1ee1386877de66647fc269c3cf53558f556ac3f31404e3d0071f454f1",
@@ -12,10 +12,10 @@
     "staff_editing.py": "8bbae1b6ab343aec6a83613f8b77a1c294d8c749f0177fb2461204db0e8a1b42",
     "staff_render.py": "0ff36573104a11045a827ebafa37baea0a4b89aac14fada755f517e8d7f82889",
     "beat_status.py": "93994bf39c8c9cd66b3a87821bbcd2419da7e54ec81feb5648233a24b0318650",
-    "project_sync.py": "da87b1e10acdf39eb14417707d3f480898ecf73cd52d8a1837adf1c0cb13556a",
+    "project_sync.py": "e68f9b2e35eb26b9bb4b049b4ce97a4a3af68904a1dd473f91d4009398a233b8",
     "sync_plan.py": "fcd21dcdce3f07dbf6aa1695de8072e24ee5687e8a4238a229d7f2e652bc7c68",
-    "sync_store.py": "7d8958df3148535b081b3a4edf408c6e34fded576f09e75aff082a0c3c827de4",
-    "sync_transport.py": "3d6d788f5256c87ac4b8d0d29e037f3c80681436ea4bfaf2fe6374d2d85b0d6b",
-    "sync_transaction.py": "449d4d10ce0154de62186d50d2a358aba76fd7ddacea4fb78f042a9c6b9576ef"
+    "sync_store.py": "5a3a861c5adc31c226f26952fb56e6ce0d959e389f01b189f8e5ca9a219fc89f",
+    "sync_transport.py": "6e6e917513cfda60b96b146169589165eda640cf3cdb7dd10994acf4647d63c0",
+    "sync_transaction.py": "24d73d114c0afb8a4b5eaa0a51170a94a6d150e5efd04a0b3e8c5a1acb21a201"
   }
 }

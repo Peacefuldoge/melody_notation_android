@@ -108,6 +108,7 @@ internal class ProjectSyncService(
         var issues: List<String> = emptyList()
         val error = try {
             val remote = open(tree)
+            remote.requirePersistentAccess()
             store.upload(remote, queued.projectId)
             issues = store.download(remote, queued.projectId)
             report = command(root, "refresh", buildJsonObject {})
@@ -121,7 +122,14 @@ internal class ProjectSyncService(
         } catch (_: SecurityException) {
             "共享目录权限已失效。请重新授权，待发送的工程包已保留"
         } catch (failure: Exception) {
-            "同步未完成，已保留本地队列。请重试。\n${failure.message.orEmpty().take(180)}"
+            val full = generateSequence<Throwable>(failure) { it.cause }.take(8).any {
+                val reason = it.message.orEmpty()
+                reason.contains("ENOSPC") || reason.contains("EDQUOT") ||
+                    reason.contains("no space left", ignoreCase = true) ||
+                    reason.contains("quota exceeded", ignoreCase = true)
+            }
+            if (full) "存储空间不足，已保留本地队列。请检查手机和云盘的剩余空间后重试。"
+            else "同步未完成，已保留本地队列。请重试。\n${failure.message.orEmpty().take(180)}"
         }
         val problems = mutableListOf<String>()
         if (error.isNotBlank()) problems += error

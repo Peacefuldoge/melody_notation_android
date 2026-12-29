@@ -6,11 +6,15 @@
 
 ## v1.3.0 分支验证
 
-- 181 项 Python 回归和 38 项 Kotlin 单测通过，本地 Kotlin 编译、Debug APK 构建、安装和冷启动通过。与桌面端逐项核对 15 个核心模块和两份同步回归源码。操作步骤见[共享目录同步与恢复](PROJECT_SYNC.md)。
+- 202 项 Python 回归和 46 项 Kotlin 单测通过，本地 Kotlin 编译、Debug APK 构建、安装和冷启动通过。与桌面端逐项核对 15 个核心模块和三份同步回归源码。操作步骤见[共享目录同步与恢复](PROJECT_SYNC.md)。
+- [Google 云端硬盘与模拟器专项验收](SYNC_CLOUD_ACCEPTANCE.md)覆盖断网、系统撤权、空间不足和双端同时编辑。云端 24 个文件校验一致，最终工程包已从云端取回并重新导入。另有 19 项[空间与中断回归](../python_tests/test_sync_storage_pressure.py)及 2 项[并发回归](../python_tests/test_sync_concurrent.py)。
+
+### 首轮本地文件转运
+
 - 使用 Android 17 模拟器（API 37）及系统文件选择器绑定 Documents 下的隔离目录。约 411dp 高度横屏可滚动至“停用同步”。重新授权原目录后文件数不变。
 - 手机和 Windows 分别离线编辑不同谱，合并预览只列出本机需要更新的文件，确认后速度分别为 125 和 132。两端再将同一文件改为 130 与 149，均能另存含对端内容的独立副本。选择保留 130 时，两端得到相同修订和相同包摘要。
 - 把测试目录临时移走后保存到 135，观察到 1 份待发送。强制退出，恢复目录并冷启动，打开同步面板前便已补发一对文件。桌面确认后读到 135。另有独立进程在应用和回退中途退出的测试，以及模拟权限丢失、截断标记、回执丢失的单测。
-- 共享服务由 ADB 在两端目录间转运测试文件模拟。真实云服务、物理设备上撤权和低空间等场景仍列入下方验收项。参见[双端验证记录](https://github.com/Peacefuldoge/melody_notation/blob/v1.3.0/docs/DUAL_PLATFORM_VALIDATION.md)。
+- 首轮以 ADB 在两端目录间转运测试文件。物理设备上撤权、原生云盘应用和实际配额耗尽仍待验证。参见[双端验证记录](https://github.com/Peacefuldoge/melody_notation/blob/v1.3.0/docs/DUAL_PLATFORM_VALIDATION.md)。
 
 ## v1.2.0 分支验证
 

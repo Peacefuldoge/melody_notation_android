@@ -7,6 +7,7 @@ authorize a switch. Standalone bundle imports have no binding.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -107,6 +108,18 @@ def _proposal(store, rev, *, restore=False):
                    conflicts=plan["conflicts"], **_delta(plan))
 
 
+def _retry_message(exc: OSError) -> str:
+    if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)) or getattr(exc, "winerror", 0) in (39, 112):
+        cause = "存储空间不足，请检查设备可用空间和共享目录配额"
+    elif exc.errno == errno.EROFS:
+        cause = "共享目录为只读，请恢复写入权限"
+    elif isinstance(exc, PermissionError):
+        cause = "无法访问同步文件，请检查读写权限和目录授权"
+    else:
+        cause = "暂时离线"
+    return f"{cause}。保留本地版本并等待重试。{exc}"
+
+
 def _refresh(store, issues=None):
     store.capture_local()
     try:
@@ -119,7 +132,7 @@ def _refresh(store, issues=None):
     except OSError as exc:
         store.save()
         return _result(store.state, status="queued" if store.pending else "warning",
-                       message=f"暂时离线，保留本地版本并等待重试。{exc}")
+                       message=_retry_message(exc))
     tips = store.tips()
     if tips:
         report = _proposal(store, tips[0])
@@ -222,6 +235,8 @@ def _execute(store, action, token="", **options):
         return _result(state, message="同步已停用，本地版本和待发队列已保留")
     if action == "refresh":
         return _refresh(store) if state["enabled"] else _result(state)
+    if action in ("backups", "preview_backup"):
+        store.find_interrupted_captures()
     if action == "backups":
         return _result(state, backups=channel["backups"])
     if action == "preview_backup":
