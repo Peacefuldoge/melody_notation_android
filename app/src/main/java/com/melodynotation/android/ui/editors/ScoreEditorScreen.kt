@@ -244,6 +244,8 @@ fun ScoreEditorScreen(
             AnimatedVisibility(visible = state.showSourceEditor) {
                 ScoreSourceEditorPanel(
                     sourceText = doc.sourceText,
+                    draftText = state.sourceDraft ?: doc.sourceText,
+                    onChange = actions.onSourceDraftChanged,
                     onApply = actions.onApplySourceText,
                 )
             }
@@ -1314,10 +1316,11 @@ private fun SelectablePill(
 @Composable
 private fun ScoreSourceEditorPanel(
     sourceText: String,
+    draftText: String,
+    onChange: (String) -> Unit,
     onApply: (String) -> Unit,
 ) {
     val palette = LocalMelodyPalette.current
-    var draftText by remember(sourceText) { mutableStateOf(sourceText) }
     val isDirty = draftText != sourceText
 
     Surface(
@@ -1344,7 +1347,7 @@ private fun ScoreSourceEditorPanel(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (isDirty) {
                         TextButton(
-                            onClick = { draftText = sourceText },
+                            onClick = { onChange(sourceText) },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.height(32.dp),
                         ) {
@@ -1367,7 +1370,7 @@ private fun ScoreSourceEditorPanel(
             }
             OutlinedTextField(
                 value = draftText,
-                onValueChange = { draftText = it },
+                onValueChange = onChange,
                 textStyle = TextStyle(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,

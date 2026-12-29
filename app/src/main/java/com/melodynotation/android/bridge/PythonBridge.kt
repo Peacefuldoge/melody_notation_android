@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 class BridgeException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -43,6 +44,12 @@ object PythonBridge {
 
     suspend fun ensureDefaultProject(storageRoot: String): Result<EnsureDefaultProjectResult> =
         callJson("ensure_default_project", storageRoot)
+
+    suspend fun configureSyncHome(path: String): Result<JsonObject> =
+        callJson("configure_sync_home", path)
+
+    suspend fun projectSyncCommand(root: String, action: String, options: JsonObject): Result<SyncReport> =
+        callJson("project_sync_command", root, action, options.toString())
 
     suspend fun listProjects(storageRoot: String): Result<ProjectListResult> =
         callJson("list_projects", storageRoot)

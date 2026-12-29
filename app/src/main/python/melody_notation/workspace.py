@@ -253,6 +253,9 @@ class ProjectWorkspace:
         root = Path(root).expanduser().resolve()
         if not root.is_dir():
             raise WorkspaceError(f'项目目录不存在：{root}')
+        if (root / ".melody-sync-id").is_file():
+            from .sync_store import recover_project
+            recover_project(root)
         self.root = root
 
     @classmethod

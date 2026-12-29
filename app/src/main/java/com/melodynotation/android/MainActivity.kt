@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melodynotation.android.ui.shell.MelodyWorkstationScreen
@@ -37,6 +39,19 @@ class MainActivity : ComponentActivity() {
             val uiState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
 
             var pendingSavePath by rememberSaveable { mutableStateOf<String?>(null) }
+            var syncPickerRoot by rememberSaveable { mutableStateOf<String?>(null) }
+
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                if (syncPickerRoot == null) workspaceViewModel.projectSync.foreground()
+            }
+
+            val syncTreeLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocumentTree(),
+            ) { uri ->
+                val root = syncPickerRoot
+                syncPickerRoot = null
+                if (root != null && uri != null) workspaceViewModel.projectSync.selectedTree(root, uri.toString())
+            }
 
             val openDocumentLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument(),
@@ -94,6 +109,10 @@ class MainActivity : ComponentActivity() {
                     viewModel = workspaceViewModel,
                     onRequestImportFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
                     onRequestImportBundle = { openBundleLauncher.launch(arrayOf("*/*")) },
+                    onRequestSyncTree = { root ->
+                        syncPickerRoot = root
+                        syncTreeLauncher.launch(null)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }

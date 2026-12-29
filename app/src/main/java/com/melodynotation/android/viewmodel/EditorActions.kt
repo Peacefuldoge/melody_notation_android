@@ -50,6 +50,7 @@ data class ScoreEditorState(
     val selectedNote: Int? = null,
     val slurAnchor: Pair<Int, Int>? = null,
     val showSourceEditor: Boolean = false,
+    val sourceDraft: String? = null,
     val ornaments: List<String> = listOf(
         "", "tr", "mordent", "lower_mordent", "turn",
         "staccato", "accent", "tenuto", "tremolo",
@@ -93,6 +94,7 @@ data class ScoreEditorActions(
     val onSetKeyChange: (bar: Int, key: String) -> Unit,
     val onChangeBarsPerRow: (Int) -> Unit,
     val onToggleSourceEditor: () -> Unit,
+    val onSourceDraftChanged: (String) -> Unit,
     val onApplySourceText: (String) -> Unit,
     val pianoActions: PianoPanelActions,
 )

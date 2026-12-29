@@ -235,12 +235,22 @@ def pack_project(root: Path, output: Path, metadata: dict | None = None) -> Path
     # Do not stage in a newly created subdirectory of the project being scanned.
     with tempfile.TemporaryFile() as staging:
         with zipfile.ZipFile(staging, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            def add_entry(name, content):
+                if metadata.get("reproducible"):
+                    # A simultaneous merge on two devices should transfer the
+                    # same bytes, regardless of local clock or ZIP host OS.
+                    entry = zipfile.ZipInfo(name)
+                    entry.create_system = 3
+                    archive.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED)
+                else:
+                    archive.writestr(name, content)
+
             for name in sorted(sizes, key=_assets_first):
                 content = _read_source(root, name)
                 _check(len(content) == sizes[name], f"打包时文件已变化 {name}")
                 project.visit(name, content)
                 files.append(_record(name, content))
-                archive.writestr("project/" + name, content)
+                add_entry("project/" + name, content)
             header = {
                 "format": "melody-project-bundle", "version": 1,
                 "project_id": metadata.get("project_id") or uuid.uuid4().hex,
@@ -252,7 +262,7 @@ def pack_project(root: Path, output: Path, metadata: dict | None = None) -> Path
             encoded = json.dumps(header, ensure_ascii=False).encode("utf8")
             _check(len(encoded) <= MAX_FILE and sum(sizes.values()) + len(encoded) <= MAX_TOTAL,
                    "工程清单或文件总量超限")
-            archive.writestr("bundle.json", encoded)
+            add_entry("bundle.json", encoded)
         _check(staging.tell() <= MAX_TOTAL, "压缩包过大")
         _check(_inventory(root, attachments) == (sizes, directories), "打包期间工程目录已变化")
         for item in files:
@@ -337,6 +347,7 @@ def _read_archive(path, stage=None):
         return {
             "name": project.name, "status": "read_only" if project.issues else "ready",
             "issues": project.issues, "required_features": sorted(project.features), "files": files,
+            "directories": directories,
             "project_id": header["project_id"], "revision_id": header["revision_id"], "parents": header["parents"],
         }
 
@@ -348,7 +359,7 @@ def inspect_bundle(path: Path) -> dict:
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError,
             ArithmeticError, EOFError, IndexError, struct.error, zlib.error, zipfile.BadZipFile) as exc:
         return {"name": "", "status": "blocked", "issues": [str(exc)], "files": [],
-                "required_features": [], "project_id": "", "revision_id": "", "parents": []}
+                "required_features": [], "directories": [], "project_id": "", "revision_id": "", "parents": []}
 
 
 def import_project_copy(path: Path, destination: Path) -> Path:

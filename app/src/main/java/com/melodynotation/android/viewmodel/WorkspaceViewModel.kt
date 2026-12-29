@@ -1,6 +1,7 @@
 package com.melodynotation.android.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -25,6 +26,8 @@ import com.melodynotation.android.bridge.ScoreDocument
 import com.melodynotation.android.bridge.StaffDocument
 import com.melodynotation.android.bridge.TrashItemModel
 import com.melodynotation.android.bridge.TreeNode
+import com.melodynotation.android.sync.ProjectSyncService
+import com.melodynotation.android.sync.SafSyncFolder
 import com.melodynotation.android.ui.theme.MelodyThemeDefaults
 import com.melodynotation.android.ui.theme.MelodyThemeId
 import com.melodynotation.android.ui.theme.UiLanguage
@@ -112,6 +115,7 @@ data class ImageTranscribeUiState(
 data class WorkspaceUiState(
     val isInitializing: Boolean = true,
     val draftPrompt: DraftPrompt? = null,
+    val sync: ProjectSyncUi = ProjectSyncUi(),
     val bundlePrompt: BundlePrompt? = null,
     val changingWorkspace: Boolean = false,
     val recordingFailure: String? = null,
@@ -247,6 +251,39 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private var lastRecordedSessionId: String? = null
     private var lastRecordedTabPath: String? = null
 
+    internal val projectSync = ProjectSyncController(
+        state = _uiState,
+        scope = viewModelScope,
+        service = ProjectSyncService(
+            privateRoot = File(appContext.noBackupFilesDir, "melody-shared-v1").canonicalFile,
+            cache = appContext.cacheDir,
+            open = { tree -> SafSyncFolder(appContext.contentResolver, Uri.parse(tree)) },
+            persist = { tree ->
+                val resolver = appContext.contentResolver
+                val uri = Uri.parse(tree)
+                resolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                check(resolver.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission && it.isWritePermission
+                }) { "未获得持续读写权限，请选择可授权的共享目录" }
+            },
+        ) { root, action, options ->
+            // apply already holds mutationMutex across the guard, write and reload.
+            if (action == "apply" || action == "discover") {
+                PythonBridge.projectSyncCommand(root, action, options).getOrThrow()
+            } else mutationMutex.withLock {
+                PythonBridge.projectSyncCommand(root, action, options).getOrThrow()
+            }
+        },
+        mutations = mutationMutex,
+        projectsRoot = projectsRoot,
+        recording = { activeRecordingTabPath != null },
+        afterApply = ::reloadAfterSync,
+        afterCopy = ::refreshProjectsListOnly,
+        notify = ::notify,
+    )
+
     init {
         viewModelScope.launch {
             previewPlayer.state.collect { playback ->
@@ -300,6 +337,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun bootstrapWorkspace() {
         viewModelScope.launch {
+            val syncHome = File(appContext.noBackupFilesDir, "melody-sync-private")
+            PythonBridge.configureSyncHome(syncHome.absolutePath).getOrElse { error ->
+                _uiState.update { it.copy(isInitializing = false) }
+                notify("无法校验本地同步记录，请重新打开应用：${error.message}")
+                return@launch
+            }
             // 1. Load instrument catalog & harmony topics
             PythonBridge.listInstruments().onSuccess { catalog ->
                 _uiState.update {
@@ -342,6 +385,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun loadProjectTreeAndAutoOpen(projectRoot: String, autoOpenFirst: Boolean) {
+        // Invoked after file creation, import, rename, deletion, trash recovery and on startup.
+        projectSync.saved(projectRoot)
         PythonBridge.listProjectTree(projectRoot).onSuccess { tree ->
             if (_uiState.value.activeProject?.path != projectRoot) return
             _uiState.update { state ->
@@ -433,7 +478,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun restoreTrashItem(item: TrashItemModel) {
         val targetProject = _uiState.value.activeProject?.path ?: ""
-        viewModelScope.launch {
+        changeWorkspace(affected = { false }) {
             PythonBridge.restoreTrashItem(projectsRoot.absolutePath, item.trashName, targetProject)
                 .onSuccess { restored ->
                     refreshTrash()
@@ -829,7 +874,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             "图片识谱_${java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date())}"
         }
         val fileName = "$baseTitle.jianpu"
-        viewModelScope.launch {
+        changeWorkspace(affected = { false }) {
             PythonBridge.importExternalDocument(project.path, fileName, result.sourceText)
                 .onSuccess { created ->
                     refreshProjectsListOnly()
@@ -1016,7 +1061,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         val result = _uiState.value.audioTranscribeState.lastResult ?: return
         val project = _uiState.value.activeProject ?: return
         val relPath = "${result.title}.jianpu"
-        viewModelScope.launch {
+        changeWorkspace(affected = { false }) {
             PythonBridge.createDocument(project.path, relPath, "jianpu")
                 .onSuccess { created ->
                     PythonBridge.saveScore(created.fullPath, result.sourceText)
@@ -1118,6 +1163,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             try {
                 mutationMutex.withLock {
+                    val pendingSource = _uiState.value.openTabs.firstOrNull { affected(it) && it.hasRawDraft }
+                    if (pendingSource != null) {
+                        notify("请先应用或还原 ${pendingSource.relativePath} 的简谱源码")
+                        return@withLock
+                    }
                     if (!prepareWorkspaceChange(
                             finishRecording = { finishRecordingLocked() },
                             drafts = { _uiState.value.openTabs.filter { it.dirty && affected(it) } },
@@ -1153,6 +1203,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update {
                 it.copy(
                     activeProject = project,
+                    sync = ProjectSyncUi(),
                     openTabs = emptyList(),
                     activeTabPath = null,
                     searchQuery = "",
@@ -1162,7 +1213,24 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val first = tree.items.firstOrNull { it.kind == "jianpu" }
                 ?: tree.items.firstOrNull { it.kind != "folder" }
             if (first != null) openDocument(first)
+            projectSync.saved(project.path)
         }.onFailure { notify("打开项目失败：${it.message}") }
+    }
+
+    private suspend fun reloadAfterSync(root: String) {
+        // The engine has already committed the validated snapshot. Old tabs and undo stacks
+        // must never write pre-sync data back, even if reloading the tree subsequently fails.
+        invalidatePlayback()
+        renderJobs.values.forEach { it.cancel() }
+        renderJobs.clear()
+        val previous = _uiState.value.activeTabPath
+        _uiState.update { it.copy(openTabs = emptyList(), activeTabPath = null, treeItems = emptyList()) }
+        refreshProjectsListOnly()
+        val tree = PythonBridge.listProjectTree(root).getOrThrow()
+        _uiState.update { it.copy(treeItems = tree.items) }
+        val choice = tree.items.firstOrNull { it.fullPath == previous && it.kind != "folder" }
+            ?: tree.items.firstOrNull { it.kind != "folder" }
+        if (choice != null) openDocument(choice)
     }
 
     fun selectProject(project: ProjectInfo) {
@@ -1201,6 +1269,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         it.copy(
                             projects = res.projects,
                             activeProject = nextActive,
+                            sync = if (switching) ProjectSyncUi() else it.sync,
                             openTabs = if (switching) emptyList() else it.openTabs,
                             activeTabPath = if (switching) null else it.activeTabPath,
                         )
@@ -1224,7 +1293,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             notify("请输入文件名")
             return
         }
-        viewModelScope.launch {
+        changeWorkspace(affected = { false }) {
             PythonBridge.createDocument(projectRoot, clean, kind).onSuccess { created ->
                 refreshProjectsListOnly()
                 loadProjectTreeAndAutoOpen(projectRoot, autoOpenFirst = false)
@@ -1249,7 +1318,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             notify("请输入文件夹名称")
             return
         }
-        viewModelScope.launch {
+        changeWorkspace(affected = { false }) {
             PythonBridge.createFolder(projectRoot, clean).onSuccess { created ->
                 loadProjectTreeAndAutoOpen(projectRoot, autoOpenFirst = false)
                 notify("已新建文件夹：${created.name}")
@@ -1509,6 +1578,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun saveTabLocked(tab: OpenDocumentTab): Boolean {
+        if (tab.hasRawDraft) {
+            notify("请先应用或还原 ${tab.relativePath} 的简谱源码")
+            return false
+        }
         val payload = currentPayloadFor(tab)
         if (payload == null) {
             notify("无法保存文档：${tab.relativePath}")
@@ -1535,6 +1608,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         result.onFailure { notify("保存 ${tab.relativePath} 失败：${it.message}") }
+        if (result.isSuccess) _uiState.value.activeProject?.path?.let(projectSync::saved)
         return result.isSuccess
     }
 
@@ -2081,6 +2155,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 t.copy(scoreState = s.copy(showSourceEditor = !s.showSourceEditor))
             }
         },
+        onSourceDraftChanged = { text ->
+            updateTab(filePath) { tab ->
+                val score = tab.scoreState ?: return@updateTab tab
+                tab.copy(scoreState = score.copy(sourceDraft = text.takeUnless { it == score.document.sourceText }))
+            }
+        },
         onApplySourceText = { newSourceText ->
             viewModelScope.launch {
                 mutationMutex.withLock {
@@ -2091,6 +2171,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     scratchFile.delete()
                     parseResult
                         .onSuccess { parsed ->
+                            updateTab(filePath) { current ->
+                                val state = current.scoreState ?: return@updateTab current
+                                if (state.sourceDraft != newSourceText) current
+                                else current.copy(scoreState = state.copy(sourceDraft = null))
+                            }
                             commitScoreMutation(
                                 filePath = filePath,
                                 newDoc = parsed.copy(filePath = tempDoc.filePath),

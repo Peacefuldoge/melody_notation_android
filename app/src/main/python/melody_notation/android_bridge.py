@@ -135,6 +135,11 @@ def _discover_projects(storage_root: Path) -> list[dict]:
     for entry in sorted(storage_root.iterdir(), key=lambda p: p.name.casefold()):
         if not entry.is_dir() or entry.is_symlink() or entry.name.startswith('.'):
             continue
+        if (entry / ".melody-sync-id").is_file():
+            # A failed switch may have temporarily parked the manifest. Recovery
+            # errors must reach the UI rather than silently hiding the project.
+            from .sync_store import recover_project
+            recover_project(entry.resolve())
         manifest = entry / MANIFEST
         if not manifest.is_file():
             continue
@@ -394,6 +399,30 @@ def create_project(storage_root: str, name: str) -> str:
             'path': str(ws.root),
             'doc_count': 0,
         })
+    except Exception as exc:
+        return _err(exc)
+
+
+def configure_sync_home(root: str) -> str:
+    """Keep journals, history and the outbox in Android's no-backup directory."""
+    import os
+    try:
+        location = Path(root)
+        if not location.is_absolute():
+            raise ValueError("需要本机同步记录的绝对路径")
+        os.environ["MELODY_SYNC_HOME"] = str(location.resolve())
+        return _ok({})
+    except Exception as exc:
+        return _err(exc)
+
+
+def project_sync_command(root: str, action: str, options_json: str = "{}") -> str:
+    try:
+        from .project_sync import sync_command
+        options = json.loads(options_json)
+        if not isinstance(options, dict):
+            raise ValueError("同步操作参数必须是对象")
+        return _ok(sync_command(root, action, **options))
     except Exception as exc:
         return _err(exc)
 

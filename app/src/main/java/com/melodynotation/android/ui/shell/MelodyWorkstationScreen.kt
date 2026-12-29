@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -129,6 +130,7 @@ fun MelodyWorkstationScreen(
     viewModel: WorkspaceViewModel,
     onRequestImportFile: () -> Unit = {},
     onRequestImportBundle: () -> Unit = {},
+    onRequestSyncTree: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -188,6 +190,7 @@ fun MelodyWorkstationScreen(
                         onRequestImportFile = onRequestImportFile,
                         onRequestImportBundle = onRequestImportBundle,
                         onRequestExportBundle = viewModel::exportProjectBundle,
+                        onProjectSync = viewModel.projectSync::open,
                         onRequestNewFolder = { showNewFolderDialog = true },
                         onOpenTrash = viewModel::openTrashDialog,
                         onOpenNode = viewModel::openDocument,
@@ -250,6 +253,10 @@ fun MelodyWorkstationScreen(
                             onRequestExportBundle = {
                                 scope.launch { drawerState.close() }
                                 viewModel.exportProjectBundle()
+                            },
+                            onProjectSync = {
+                                scope.launch { drawerState.close() }
+                                viewModel.projectSync.open()
                             },
                             onRequestImportFile = {
                                 scope.launch { drawerState.close() }
@@ -516,6 +523,8 @@ fun MelodyWorkstationScreen(
         androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
             CircularProgressIndicator(color = palette.accent)
         }
+    } else if (uiState.sync.visible) {
+        ProjectSyncDialog(uiState, viewModel.projectSync, onRequestSyncTree)
     }
 }
 
@@ -583,6 +592,7 @@ private fun ProjectSidebarPanel(
     onRequestImportFile: () -> Unit,
     onRequestImportBundle: () -> Unit,
     onRequestExportBundle: () -> Unit,
+    onProjectSync: () -> Unit,
     onRequestNewFolder: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenNode: (TreeNode) -> Unit,
@@ -655,6 +665,21 @@ private fun ProjectSidebarPanel(
                         onClick = {
                             showProjectMoreMenu = false
                             onRequestExportBundle()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            val waiting = uiState.sync.report.reviewable || uiState.sync.problem.isNotBlank()
+                            Text(
+                                uiText("共享目录同步", "Shared folder sync") + if (waiting) " · !" else "",
+                                color = if (waiting) palette.accent else palette.ink,
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Sync, null, tint = palette.secondary) },
+                        enabled = uiState.activeProject != null,
+                        onClick = {
+                            showProjectMoreMenu = false
+                            onProjectSync()
                         },
                     )
                     DropdownMenuItem(
