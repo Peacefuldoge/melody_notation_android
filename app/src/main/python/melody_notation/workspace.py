@@ -353,8 +353,18 @@ class ProjectWorkspace:
         return p
 
     def rename(self, relative: str | Path, new_name: str) -> Path:
-        current = self.resolve(relative)
-        if not current.exists() or current.is_symlink():
+        from .project_io import rename_with_references
+
+        raw = Path(relative)
+        if raw.is_absolute() or not raw.parts or '..' in raw.parts:
+            raise WorkspaceError('请使用项目内部的相对路径')
+        candidate = self.root
+        for part in raw.parts:
+            candidate /= part
+            if candidate.is_symlink():
+                raise WorkspaceError('不能重命名符号链接')
+        current = self.resolve(raw)
+        if not current.exists():
             raise WorkspaceError('找不到需要重命名的项目项')
         new_name = validate_name(new_name)
         if current.is_file():
@@ -363,32 +373,8 @@ class ProjectWorkspace:
                 raise WorkspaceError('只能重命名 Melody 文档')
             if not new_name.lower().endswith(ext):
                 new_name += ext
-        destination = self.resolve(current.relative_to(self.root).parent / new_name)
-        if destination.exists():
-            raise FileExistsError('目标名称已存在')
-        updates = []
-        if current.is_dir() or current.suffix.lower() in ('.jianpu', '.drum'):
-            from .arrangement import Arrangement
-            for arr_file in self.root.rglob('*.mtrack'):
-                if arr_file.is_symlink() or not arr_file.is_file():
-                    continue
-                arr = Arrangement.load(arr_file)
-                touched = False
-                for track in arr.tracks:
-                    for clip in track.clips:
-                        source = (self.root / clip.source).resolve()
-                        if source == current or (current.is_dir() and source.is_relative_to(current)):
-                            replaced = (destination / source.relative_to(current) if current.is_dir() else destination)
-                            clip.source = replaced.relative_to(self.root).as_posix()
-                            touched = True
-                if touched:
-                    new_arr_file = (destination / arr_file.relative_to(current) if
-                                    current.is_dir() and arr_file.is_relative_to(current) else arr_file)
-                    updates.append((new_arr_file, arr))
-        current.rename(destination)
-        for arr_file, arr in updates:
-            arr.save(arr_file)
-        return destination
+        destination = current.with_name(new_name)
+        return rename_with_references(self.root, current, destination)
 
     def delete(self, relative: str | Path) -> Path:
         """Move one project document/subfolder into soft-trash under app storage."""

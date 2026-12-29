@@ -2,9 +2,13 @@
 
 **移动端可编辑简谱 · 离线听音识谱 · 图片识谱 · 鼓点音序器 · 多轨工作台 · 触屏/USB-MIDI 钢琴录制**
 
-> 当前版本：**v1.0.0-android**（与桌面版 [Melody Notation](https://github.com/Peacefuldoge/melody_notation) v1.0.0 共享核心音乐引擎与文件格式，100% 双向互通）
+> 当前版本：**v1.0.1-android**（与桌面版 [Melody Notation](https://github.com/Peacefuldoge/melody_notation) v1.0.1 共享核心音乐引擎与文件格式，各项能力以版本说明为准）
 
-Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，采用 **Kotlin + Jetpack Compose (Material 3) + Chaquopy 16.1.0 (Python 3.11)** 混合架构：界面、横屏响应式布局、系统文件互传（SAF）、低延迟实时合成与 USB-MIDI 交互由原生 Android 实现；乐谱解析、小节重排、按拍连线排版、离线听音识谱、零依赖视觉识谱、鼓点与多轨混音以及 WAV/MIDI/PNG 导出复用 Python 核心引擎，`.jianpu`、`.drum`（v1/v2）、`.mtrack` 与 `.melody-project.json` 与桌面版完全兼容。
+### v1.0.1 更新
+
+新增双向工程回归测试。重命名会同步更新打开的编排和撤销记录，失败时回退。切换项目前处理未保存文档。交换多轨工程时请保持整个目录结构，单独传送编排文件不包含素材。
+
+Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，采用 **Kotlin + Jetpack Compose (Material 3) + Chaquopy 16.1.0 (Python 3.11)** 混合架构：界面、横屏响应式布局、系统文件互传（SAF）、低延迟实时合成与 USB-MIDI 交互由原生 Android 实现；乐谱解析、小节重排、按拍连线排版、离线听音识谱、零依赖视觉识谱、鼓点与多轨混音以及 WAV/MIDI/PNG 导出复用 Python 核心引擎，`.jianpu`、`.drum`（v1/v2）、`.mtrack` 与 `.melody-project.json` 沿用桌面版文件格式。
 
 ---
 
@@ -46,9 +50,9 @@ Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，
 
 ---
 
-## 与桌面版 v1.0.0 功能对照
+## 与桌面版 v1.0.1 功能对照
 
-| 功能模块 | 桌面版 v1.0.0 (PySide6) | Android 版 v1.0.0-android (Compose + Chaquopy) |
+| 功能模块 | 桌面版 v1.0.1 (PySide6) | Android 版 v1.0.1-android (Compose + Chaquopy) |
 |---|---|---|
 | 项目与文件管理 | 文件夹项目、子目录、重命名、搜索、系统回收站 | 完全支持：项目切换/新建/删除、子目录、重命名同步引用、搜索、**Android SAF 外部导入与本地另存为**、**应用内回收站查看与一键还原** |
 | 简谱编辑 (`.jianpu`) | 点选/插删音符、升降号/装饰音、连音线、中途转调、源码模式、撤销重做、**整理小节（Reflow）**、智能加音、小节拍数进度 | 完全支持：缩放与点击选音、触控属性栏、连音线、**本小节转调**、源码编辑、每标签 50 步撤销重做、**一键整理小节**、智能加音、小节拍数进度 |

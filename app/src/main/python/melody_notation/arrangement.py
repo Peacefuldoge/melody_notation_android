@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import numpy as np
 
+from .project_io import UnsupportedDocument, atomic_write_text, check_arrangement_keys
+
 from .core import parse_text, timeline_events
 from .midi import INSTRUMENTS
 from .audio import _tone, _comb_reverb, SAMPLE_RATE
@@ -55,7 +57,7 @@ class Arrangement:
             raise ValueError('最多支持 64 条音轨')
         for track in self.tracks:
             if not track.name.strip() or track.kind not in ('melody', 'drum'):
-                raise ValueError('音轨名称或类型无效')
+                raise UnsupportedDocument(f'音轨名称或类型无效：{track.kind}，只读，请保留原件')
             if track.kind == 'melody' and track.instrument not in INSTRUMENTS:
                 raise ValueError('未知音轨音色：' + track.instrument)
             for clip in track.clips:
@@ -75,7 +77,8 @@ class Arrangement:
     @classmethod
     def from_dict(cls, data: dict) -> 'Arrangement':
         if data.get('format') != 'melody-mtrack' or data.get('version') != 1:
-            raise ValueError('不支持的音轨工程格式或版本')
+            raise UnsupportedDocument('不支持的音轨工程格式或版本，只读，请保留原件')
+        check_arrangement_keys(data)
         tracks = []
         for item in data['tracks']:
             tracks.append(Track(
@@ -95,9 +98,10 @@ class Arrangement:
         path = Path(path)
         if path.suffix.lower() != '.mtrack':
             raise ValueError('音轨工程必须保存为 .mtrack')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        return path
+        # A file may have been upgraded by another client while this tab was open.
+        if path.exists():
+            type(self).load(path)
+        return atomic_write_text(path, json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + '\n')
 
     @classmethod
     def load(cls, path: str | Path) -> 'Arrangement':

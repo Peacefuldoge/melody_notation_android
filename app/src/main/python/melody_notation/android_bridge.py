@@ -58,6 +58,7 @@ from .arrangement import (
     source_beats,
 )
 from .timeline_ops import split_clip
+from .project_io import atomic_write_text, check_arrangement_keys
 from .preview_engine import render_preview
 from .performance import PerformanceSession
 from .audio_to_score import transcribe_wav_to_jianpu
@@ -216,6 +217,7 @@ def _drum_payload(pattern: DrumPattern, file_path: str | None = None) -> dict:
 
 def _parse_arrangement_json(arr_json: str) -> Arrangement:
     raw = json.loads(arr_json)
+    check_arrangement_keys(raw, bridge=True)
     cleaned_tracks = []
     for t in raw.get('tracks', []):
         cleaned_clips = []
@@ -533,6 +535,31 @@ def empty_trash(storage_root: str) -> str:
         return _err(exc)
 
 
+def _check_import_sources(ws: ProjectWorkspace, arr: Arrangement) -> None:
+    """A single document has no checksums, so reject ambiguous numbered copies."""
+    for track in arr.tracks:
+        for clip in track.clips:
+            try:
+                source = resolve_source(ws.root / 'import.mtrack', clip.source, ws.root)
+                length = source_beats(source)
+            except (ValueError, OSError) as exc:
+                raise WorkspaceError(
+                    f'音轨 {track.name} 缺少或无法读取素材 {clip.source}，请导入完整工程：{exc}'
+                ) from exc
+            end = length if clip.trim_end is None else clip.trim_end
+            if clip.trim_start >= end or end > length + 1e-6:
+                raise WorkspaceError(f'音轨 {track.name} 的裁剪超出素材 {clip.source}，请核对工程')
+            prefix = source.stem + ' ('
+            for other in source.parent.iterdir():
+                if (other.suffix.lower() == source.suffix.lower()
+                        and other.stem.startswith(prefix) and other.stem.endswith(')')
+                        and other.stem[len(prefix):-1].isdigit() and other.is_file()
+                        and (other.is_symlink() or other.read_bytes() != source.read_bytes())):
+                    raise WorkspaceError(
+                        f'音轨 {track.name} 有多个同名素材 {clip.source}，请导入完整工程以免错引'
+                    )
+
+
 def import_external_document(project_root: str, filename: str, content_text: str) -> str:
     try:
         ws = ProjectWorkspace(Path(project_root))
@@ -554,11 +581,17 @@ def import_external_document(project_root: str, filename: str, content_text: str
             pattern = DrumPattern.from_dict(json.loads(text))
             payload_to_write = json.dumps(pattern.to_dict(), ensure_ascii=False, indent=2) + '\n'
         else:
-            arr = _parse_arrangement_json(text)
+            arr = Arrangement.from_dict(json.loads(text))
+            _check_import_sources(ws, arr)
             payload_to_write = json.dumps(arr.to_dict(), ensure_ascii=False, indent=2) + '\n'
 
         candidate_name = f'{cleaned_stem}{ext}'
         dest = ws.resolve(candidate_name)
+        warning = None
+        if dest.exists() and dest.read_text(encoding='utf-8') != payload_to_write:
+            warning = '同名文件内容不同，已另存副本。原编排仍引用原文件，请核对素材或导入完整工程。'
+        elif ext == '.mtrack' and any(t.clips for t in arr.tracks):
+            warning = '单文件导入使用本地同路径素材，请核对内容或导入完整工程。'
         counter = 1
         while dest.exists():
             candidate_name = f'{cleaned_stem} ({counter}){ext}'
@@ -573,6 +606,7 @@ def import_external_document(project_root: str, filename: str, content_text: str
             'name': dest.name,
             'kind': ext.lstrip('.'),
             'full_path': str(dest),
+            'warning': warning,
         })
     except Exception as exc:
         return _err(exc)
@@ -597,7 +631,7 @@ def save_score(file_path: str, source_text: str) -> str:
         score = parse_text(source_text, strict=False)
         p = Path(file_path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(source_text, encoding='utf-8')
+        atomic_write_text(p, source_text)
         return _ok(_score_payload(score, source_text, file_path=str(p)))
     except Exception as exc:
         return _err(exc)

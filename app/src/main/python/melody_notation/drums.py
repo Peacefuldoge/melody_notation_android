@@ -12,6 +12,8 @@ import json
 import tempfile
 import numpy as np
 
+from .project_io import UnsupportedDocument, atomic_write_text, check_drum_keys
+
 from .smf import MidiNote, MidiTrack, SimpleMidiFile
 from .wav_io import write_wav_pcm16
 
@@ -86,7 +88,8 @@ class DrumPattern:
     @classmethod
     def from_dict(cls, data: dict) -> 'DrumPattern':
         if data.get('format') != 'melody-drum' or data.get('version') not in (1, 2):
-            raise ValueError('不支持的鼓点格式或版本')
+            raise UnsupportedDocument('不支持的鼓点格式或版本，只读，请保留原件')
+        check_drum_keys(data)
         if data['version'] == 1:
             obj = cls(str(data['title']), int(data['bpm']), int(data['bars']), str(data['kit']),
                       {v: list(data['hits'].get(v, [])) for v in DRUM_VOICES})
@@ -104,9 +107,10 @@ class DrumPattern:
         path = Path(path)
         if path.suffix.lower() != '.drum':
             raise ValueError('鼓点必须保存为 .drum')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        return path
+        # A file may have been upgraded by another client while this tab was open.
+        if path.exists():
+            type(self).load(path)
+        return atomic_write_text(path, json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + '\n')
 
     @classmethod
     def load(cls, path: str | Path) -> 'DrumPattern':

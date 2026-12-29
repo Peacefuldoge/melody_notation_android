@@ -52,6 +52,7 @@ data class ProjectTreeResult(
 
 @Serializable
 data class CreatedItemResult(
+    val warning: String? = null,
     @SerialName("relative_path") val relativePath: String,
     val name: String,
     val kind: String,

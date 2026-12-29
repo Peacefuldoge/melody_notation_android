@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -107,6 +108,7 @@ import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.ui.theme.LocalUiLanguage
 import com.melodynotation.android.ui.theme.UiLanguage
 import com.melodynotation.android.ui.theme.uiText
+import com.melodynotation.android.viewmodel.DraftDecision
 import com.melodynotation.android.viewmodel.OpenDocumentTab
 import com.melodynotation.android.viewmodel.WorkspaceUiState
 import com.melodynotation.android.viewmodel.WorkspaceViewModel
@@ -143,17 +145,12 @@ fun MelodyWorkstationScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var itemToRename by remember { mutableStateOf<TreeNode?>(null) }
     var itemToDelete by remember { mutableStateOf<TreeNode?>(null) }
-    var dirtyTabToClose by remember { mutableStateOf<OpenDocumentTab?>(null) }
 
     var wideSidebarVisible by remember { mutableStateOf(true) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     val requestCloseTab: (OpenDocumentTab) -> Unit = { tab ->
-        if (tab.dirty) {
-            dirtyTabToClose = tab
-        } else {
-            viewModel.closeTab(tab.filePath)
-        }
+        viewModel.closeTab(tab.filePath)
     }
 
     BoxWithConstraints(
@@ -435,42 +432,45 @@ fun MelodyWorkstationScreen(
         )
     }
 
-    dirtyTabToClose?.let { tab ->
+    val prompt = uiState.draftPrompt
+    if (prompt != null) {
+        val cancel = { viewModel.resolveDrafts(DraftDecision.CANCEL) }
         AlertDialog(
-            onDismissRequest = { dirtyTabToClose = null },
+            onDismissRequest = cancel,
             containerColor = palette.surface,
             titleContentColor = palette.ink,
             textContentColor = palette.ink,
-            title = { Text("保存未保存的更改？") },
-            text = { Text("「${tab.name}」有尚未保存的修改。关闭前是否保存？") },
+            title = { Text(uiText("保存未保存的更改？", "Save changes?")) },
+            text = {
+                Text(
+                    prompt.paths.joinToString("\n"),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        dirtyTabToClose = null
-                        viewModel.saveTab(tab.filePath) {
-                            viewModel.closeTab(tab.filePath)
-                        }
-                    }
-                ) {
-                    Text("保存并关闭", color = palette.accent)
+                TextButton(onClick = { viewModel.resolveDrafts(DraftDecision.SAVE) }) {
+                    Text(uiText("保存并继续", "Save and continue"), color = palette.accent)
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { dirtyTabToClose = null }) {
-                        Text("取消", color = palette.secondary)
+                    TextButton(onClick = cancel) {
+                        Text(uiText("取消", "Cancel"), color = palette.secondary)
                     }
-                    TextButton(
-                        onClick = {
-                            dirtyTabToClose = null
-                            viewModel.closeTab(tab.filePath)
+                    TextButton(onClick = { viewModel.resolveDrafts(DraftDecision.CONTINUE_WITHOUT_SAVING) }) {
+                        if (prompt.keepsTabs) {
+                            Text(uiText("保留草稿", "Keep drafts"), color = palette.secondary)
+                        } else {
+                            Text(uiText("放弃修改", "Discard"), color = palette.error)
                         }
-                    ) {
-                        Text("放弃更改", color = palette.error)
                     }
                 }
             },
         )
+    } else if (uiState.changingWorkspace) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+            CircularProgressIndicator(color = palette.accent)
+        }
     }
 }
 
