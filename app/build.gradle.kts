@@ -14,8 +14,8 @@ android {
         applicationId = "com.melodynotation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.1.0-android"
+        versionCode = 5
+        versionName = "1.2.0-android"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

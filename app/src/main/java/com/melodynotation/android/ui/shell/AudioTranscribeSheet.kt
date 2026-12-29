@@ -112,6 +112,7 @@ fun AudioTranscribeSheet(
     defaultNumerator: Int,
     defaultDenominator: Int,
     onStartRecording: () -> Unit,
+    onPickWav: (Uri, String, Int, Int, Int, Double) -> Unit,
     onStopAndTranscribe: (key: String, bpm: Int, numerator: Int, denominator: Int, quantum: Double) -> Unit,
     onCancelRecording: () -> Unit,
     onApplyNewScore: () -> Unit,
@@ -147,6 +148,10 @@ fun AudioTranscribeSheet(
         } else {
             permissionDenied = true
         }
+    }
+
+    val wavPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onPickWav(uri, selectedKey, bpm, timeSig.first, timeSig.second, selectedQuantum)
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -422,6 +427,12 @@ fun AudioTranscribeSheet(
                 }
 
                 val result = state.lastResult
+                if (!state.isRecording && !state.isProcessing && result == null) {
+                    OutlinedButton(
+                        onClick = { wavPicker.launch(arrayOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "application/octet-stream")) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(uiText("选择本地 WAV 文件", "Choose a WAV file")) }
+                }
                 when {
                     state.isProcessing -> {
                         Column(
@@ -629,8 +640,8 @@ fun AudioTranscribeSheet(
                             if (permissionDenied) {
                                 Text(
                                     text = uiText(
-                                        "需要麦克风录音权限才能使用听音识谱，请在系统设置中允许。",
-                                        "Microphone permission is required for audio transcription.",
+                                        "麦克风录音需要权限。你仍可选择本地 WAV 文件。",
+                                        "Recording needs microphone access. You can still choose a WAV file.",
                                     ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.error,

@@ -2,17 +2,27 @@
 
 **移动端可编辑简谱 · 离线听音识谱 · 图片识谱 · 鼓点音序器 · 多轨工作台 · 触屏/USB-MIDI 钢琴录制**
 
-> 当前版本：**v1.1.0-android**（与桌面版 [Melody Notation](https://github.com/Peacefuldoge/melody_notation) v1.1.0 共享核心音乐引擎与文件格式，各项能力以版本说明为准）
+> 当前版本：**v1.2.0-android**（与桌面版 [Melody Notation](https://github.com/Peacefuldoge/melody_notation) v1.2.0 共享核心音乐引擎与文件格式，各项能力以版本说明为准）
+
+### v1.2.0 更新
+
+新增 `.staff` 五线谱与多轨混编。支持双谱表、和弦、简谱转新五线谱、演奏录入、预览和 MIDI、WAV、PNG 导出。Android 可以选取本地 WAV 进行离线听音识谱。传给旧设备时请保留原包，1.1.0 可原样转交五线谱包。
 
 ### v1.1.0 更新
 
 项目菜单支持导入和导出 `.melodypack` 工程包。保存草稿后打包，接收方先检查清单再导入新目录。包内保留各级子目录和乐谱，含未支持内容的包只读转交。不要将未加密的工程包存放到无权访问作品的共享位置。
 
-### v1.1.0 更新
+**在另一台设备继续编辑**
+
+1. 保存所有标签，从项目菜单导出 `.melodypack`。需要录音或图片时，核对附件清单再确认一并打包。单文件上限 8 MiB，工程包和解包总量各限 64 MiB。
+2. 在另一端导入工程包，核对文件、所需功能和引用。导入时选择新目录，保留旧工程。若提示只读，请保留原包并升级接收端。
+3. 在新目录中编辑保存，导出新包再传回。两个设备的本地副本独立，手动交换不会自动合并双方修改。
+
+### v1.0.1 更新
 
 新增双向工程回归测试。重命名会同步更新打开的编排和撤销记录，失败时回退。切换项目前处理未保存文档。交换多轨工程时请保持整个目录结构，单独传送编排文件不包含素材。
 
-Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，采用 **Kotlin + Jetpack Compose (Material 3) + Chaquopy 16.1.0 (Python 3.11)** 混合架构：界面、横屏响应式布局、系统文件互传（SAF）、低延迟实时合成与 USB-MIDI 交互由原生 Android 实现；乐谱解析、小节重排、按拍连线排版、离线听音识谱、零依赖视觉识谱、鼓点与多轨混音以及 WAV/MIDI/PNG 导出复用 Python 核心引擎，`.jianpu`、`.drum`（v1/v2）、`.mtrack` 与 `.melody-project.json` 沿用桌面版文件格式。
+Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，采用 **Kotlin + Jetpack Compose (Material 3) + Chaquopy 16.1.0 (Python 3.11)** 混合架构：界面、横屏响应式布局、系统文件互传（SAF）、低延迟实时合成与 USB-MIDI 交互由原生 Android 实现；乐谱解析、小节重排、按拍连线排版、离线听音识谱、零依赖视觉识谱、鼓点与多轨混音以及 WAV/MIDI/PNG 导出复用 Python 核心引擎，`.jianpu`、`.staff`、`.drum`（v1/v2）、`.mtrack` 与 `.melody-project.json` 沿用桌面版文件格式。
 
 ---
 
@@ -42,7 +52,7 @@ Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，
 +-------------------------------v-----------------------------------+
 |  Python 3.11 Core Engine (仅依赖 numpy + Pillow + 标准库)         |
 |  - app/src/main/python/melody_notation/                           |
-|  - android_bridge.py（58 个统一 JSON / PCM16 跨语言接口）         |
+|  - android_bridge.py（JSON / PCM16 跨语言接口）                |
 |  - wav_io.py（纯 stdlib wave + numpy，替代 soundfile）            |
 |  - smf.py（纯 Python SMF Type-1 MIDI，替代 pretty_midi）          |
 |  - audio_to_score.py（离线 FFT 自相关音高追踪与节拍量化）         |
@@ -54,17 +64,18 @@ Melody Notation Android 是桌面端 Melody Notation 的原生 Android 版本，
 
 ---
 
-## 与桌面版 v1.1.0 功能对照
+## 与桌面版 v1.2.0 功能对照
 
-| 功能模块 | 桌面版 v1.1.0 (PySide6) | Android 版 v1.1.0-android (Compose + Chaquopy) |
+| 功能模块 | 桌面版 v1.2.0 (PySide6) | Android 版 v1.2.0-android (Compose + Chaquopy) |
 |---|---|---|
 | 项目与文件管理 | 文件夹项目、子目录、重命名、搜索、系统回收站 | 完全支持：项目切换/新建/删除、子目录、重命名同步引用、搜索、**Android SAF 外部导入与本地另存为**、**应用内回收站查看与一键还原** |
 | 简谱编辑 (`.jianpu`) | 点选/插删音符、升降号/装饰音、连音线、中途转调、源码模式、撤销重做、**整理小节（Reflow）**、智能加音、小节拍数进度 | 完全支持：缩放与点击选音、触控属性栏、连音线、**本小节转调**、源码编辑、每标签 50 步撤销重做、**一键整理小节**、智能加音、小节拍数进度 |
 | 乐谱排版与 PNG 导出 | **自动排布**及 2–5 小节/行、**按拍连减时线**、时值加权间距、传统增时线 `-`、4 套主题、白底 PNG | 完全支持：同源引擎渲染，**动态扫描 Android 系统 CJK 字体**防缺字，支持分享或直接保存 PNG 到本地目录 |
-| 离线听音识谱 | 麦克风 / 本地 WAV 离线转简谱（三档量化网格 `1/2` / `1/4` / `1/8` 拍） | 完全支持：顶栏显眼 **`识谱`** 入口、脉冲录音波形、三档量化网格、一键保存为新简谱或写入当前谱 |
+| 五线谱 (`.staff`) | 大谱表、和弦、键盘录制与混编 | 触控点选与编辑、和弦、录制、转换、混编、PNG / WAV / MIDI 导出 |
+| 离线听音识谱 | 麦克风 / 本地 WAV 离线转简谱（三档量化网格 `1/2` / `1/4` / `1/8` 拍） | 完全支持：顶栏显眼 **`识谱`** 入口、本地 WAV 选择、脉冲录音波形、三档量化网格、一键保存为新简谱或写入当前谱 |
 | 图片识谱 (Beta) | 可配置 OpenAI 兼容视觉模型 API | 完全支持：零额外依赖纯标准库实现，相册选图、发送前隐私提示、设置页内置 DeepSeek / OpenAI 预设 |
 | 鼓点音序器 (`.drum`) | v1/v2 自定义鼓轨、16 步网格、增删/改名/改音色、3 套鼓组 | 完全支持：100% 兼容 `.drum` v1/v2，触控 16 步打击垫与纯 Kotlin 低延迟试听 |
-| 多轨编排 (`.mtrack`) | 引用 `.jianpu`/`.drum` 片段、非破坏性裁剪/反转/分割/音量、静音/Solo、排序、时间轴拖拽 | 完全支持：严格非破坏性，**DAW 时间轴长按 0.25 拍网格拖拽移动片段** + 数值精调 |
+| 多轨编排 (`.mtrack`) | 引用 `.jianpu`/`.staff`/`.drum` 片段、非破坏性裁剪/反转/分割/音量、静音/Solo、排序、时间轴拖拽 | 完全支持：严格非破坏性，**DAW 时间轴长按 0.25 拍网格拖拽移动片段** + 数值精调 |
 | 虚拟钢琴与 MIDI 录制 | 虚拟钢琴、电脑键盘、USB-MIDI、三档量化录制与原始复音 MIDI 导出 | 完全支持：多点触控滑奏钢琴（纯 Kotlin 低延迟多音合成）、USB-MIDI 输入、三档量化录制与原始复音 MIDI 导出 |
 | 主题、语言与帮助 | 4 套主题、中/英文切换、软件内帮助与和声指南 | 完全支持：4 套主题、**中/英文双语切换**、简谱语法速查与和声指南阅读器、横屏流畅上下滚动 |
 | 试听与导出 | 内置合成试听；MIDI、WAV、MP3（需 FFmpeg）、SF2、PNG | 支持：内置合成 WAV 试听（1.00×–2.00× 变速不变调）；分享或本地保存 WAV / MIDI / PNG（不含需重型原生库的 MP3/SF2） |
@@ -101,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\build-local-apk.ps1 -Task assembleDeb
 
 ### 方式二：GitHub Actions 自动构建
 
-仓库已配置 [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)，推送至 `main` / `master` 或手动触发即会自动运行 `pytest python_tests -v`、`gradle testDebugUnitTest assembleDebug` 并上传 `melody-notation-debug-apk` Artifact。
+仓库已配置 [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)，推送到 `v1.*`、`main` 或 `master` 分支，向这些分支提交 PR 或手动触发即会自动运行 `pytest python_tests -v`、`gradle testDebugUnitTest assembleDebug` 并上传 `melody-notation-debug-apk` Artifact。
 
 ### 方式三：Android Studio 打开构建
 

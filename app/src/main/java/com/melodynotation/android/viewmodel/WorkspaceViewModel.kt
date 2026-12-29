@@ -22,6 +22,7 @@ import com.melodynotation.android.bridge.InstrumentInfo
 import com.melodynotation.android.bridge.ProjectInfo
 import com.melodynotation.android.bridge.PythonBridge
 import com.melodynotation.android.bridge.ScoreDocument
+import com.melodynotation.android.bridge.StaffDocument
 import com.melodynotation.android.bridge.TrashItemModel
 import com.melodynotation.android.bridge.TreeNode
 import com.melodynotation.android.ui.theme.MelodyThemeDefaults
@@ -48,6 +49,7 @@ import kotlin.math.max
 import kotlin.math.round
 
 sealed interface UndoSnapshot {
+    data class Staff(val document: StaffDocument) : UndoSnapshot
     data class Score(val document: ScoreDocument) : UndoSnapshot
     data class Drum(val document: DrumDocument) : UndoSnapshot
     data class Arrangement(val document: ArrangementDocument) : UndoSnapshot
@@ -57,10 +59,11 @@ data class OpenDocumentTab(
     val filePath: String,
     val relativePath: String,
     val name: String,
-    val kind: String, // "jianpu" | "drum" | "mtrack"
+    val kind: String, // "jianpu" | "staff" | "drum" | "mtrack"
     val dirty: Boolean = false,
     val undoStack: List<UndoSnapshot> = emptyList(),
     val redoStack: List<UndoSnapshot> = emptyList(),
+    val staffState: StaffEditorState? = null,
     val scoreState: ScoreEditorState? = null,
     val drumState: DrumEditorState? = null,
     val arrangementState: ArrangementEditorState? = null,
@@ -111,6 +114,7 @@ data class WorkspaceUiState(
     val draftPrompt: DraftPrompt? = null,
     val bundlePrompt: BundlePrompt? = null,
     val changingWorkspace: Boolean = false,
+    val recordingFailure: String? = null,
     val themeId: MelodyThemeId = MelodyThemeId.LIGHT,
     val language: UiLanguage = UiLanguage.ZH,
     val defaultBarsPerRow: Int = 0,
@@ -154,7 +158,7 @@ data class WorkspaceUiState(
         }
 
     val projectAssets: List<TreeNode>
-        get() = treeItems.filter { it.kind == "jianpu" || it.kind == "drum" }
+        get() = treeItems.filter { it.kind == "jianpu" || it.kind == "staff" || it.kind == "drum" }
 }
 
 private fun defaultInstruments(): List<InstrumentInfo> = listOf(
@@ -260,12 +264,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     state.copy(
                         midiStatus = status,
                         openTabs = state.openTabs.map { tab ->
-                            val score = tab.scoreState ?: return@map tab
-                            tab.copy(
-                                scoreState = score.copy(
-                                    pianoState = score.pianoState.copy(midiStatus = status)
-                                )
-                            )
+                            tab.withPiano { it.copy(midiStatus = status) }
                         },
                     )
                 }
@@ -274,7 +273,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             midiInputManager.events.collect { event ->
                 val active = _uiState.value.activeTab
-                if (active?.kind == "jianpu") {
+                if (active?.piano != null) {
                     if (event.isNoteOn) {
                         onPianoNoteOn(event.pitch, event.velocity, source = "midi")
                     } else {
@@ -346,7 +345,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         PythonBridge.listProjectTree(projectRoot).onSuccess { tree ->
             if (_uiState.value.activeProject?.path != projectRoot) return
             _uiState.update { state ->
-                val assets = tree.items.filter { it.kind == "jianpu" || it.kind == "drum" }
+                val assets = tree.items.filter { it.kind == "jianpu" || it.kind == "staff" || it.kind == "drum" }
                 state.copy(
                     treeItems = tree.items,
                     openTabs = state.openTabs.map { tab ->
@@ -383,7 +382,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         MelodyThemeDefaults.saveTheme(appContext, themeId)
         _uiState.update { it.copy(themeId = themeId) }
         // Re-render all open score tabs in the new paper palette
-        _uiState.value.openTabs.filter { it.kind == "jianpu" }.forEach { tab ->
+        _uiState.value.openTabs.filter { it.piano != null }.forEach { tab ->
             scheduleScoreRender(tab.filePath)
         }
     }
@@ -562,10 +561,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun cancelDeviceSave(sourceFilePath: String) {
-        val file = File(sourceFilePath)
-        if (file.parentFile == exportCacheDir && file.name.startsWith("bundle-") && file.extension == "melodypack") {
-            file.delete()
-        }
+        deleteStagedBundle(exportCacheDir, File(sourceFilePath))
     }
 
     fun importDocumentFromUri(uri: Uri) {
@@ -625,7 +621,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             writeRes.onSuccess { tempFile ->
                 val mime = when (tab.kind) {
-                    "drum", "mtrack" -> "application/json"
+                    "drum", "mtrack", "staff" -> "application/json"
                     else -> "text/plain"
                 }
                 _saveToDeviceEvents.tryEmit(
@@ -948,40 +944,70 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         audioTranscribeState = it.audioTranscribeState.copy(
                             isProcessing = false,
-                            errorMessage = "未捕获到有效录音，请重试。",
+                            errorMessage = microphoneRecorder.error.value ?: "未捕获到有效录音，请重试。",
                         )
                     )
                 }
                 return@launch
             }
-            val title = "听音识谱_${java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date())}"
-            PythonBridge.transcribeAudioToJianpu(
-                wavPath = wavFile.absolutePath,
-                title = title,
-                key = key,
-                bpm = bpm,
-                numerator = numerator,
-                denominator = denominator,
-                quantum = quantum,
-            ).onSuccess { result ->
-                _uiState.update {
-                    it.copy(
-                        audioTranscribeState = it.audioTranscribeState.copy(
-                            isProcessing = false,
-                            lastResult = result,
-                            errorMessage = null,
-                        )
-                    )
+            transcribeWav(wavFile, key, bpm, numerator, denominator, quantum)
+        }
+    }
+
+    fun transcribeLocalWav(uri: Uri, key: String, bpm: Int, numerator: Int, denominator: Int, quantum: Double) {
+        val state = _uiState.value.audioTranscribeState
+        if (state.isRecording || state.isProcessing) return
+        _uiState.update { it.copy(audioTranscribeState = AudioTranscribeUiState(isProcessing = true)) }
+        viewModelScope.launch {
+            val wav = File(previewCacheDir, "input-${java.util.UUID.randomUUID()}.wav")
+            try {
+                withContext(Dispatchers.IO) {
+                    val stream = appContext.contentResolver.openInputStream(uri) ?: error("无法读取所选 WAV")
+                    stream.use { input -> wav.outputStream().use { output -> input.copyBounded(output, 64L * 1024 * 1024) } }
                 }
-            }.onFailure { err ->
+                transcribeWav(wav, key, bpm, numerator, denominator, quantum)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
                 _uiState.update {
-                    it.copy(
-                        audioTranscribeState = it.audioTranscribeState.copy(
-                            isProcessing = false,
-                            errorMessage = err.message ?: "听音识谱失败",
-                        )
-                    )
+                    it.copy(audioTranscribeState = AudioTranscribeUiState(errorMessage = err.message ?: "读取 WAV 失败"))
                 }
+            } finally {
+                wav.delete()
+            }
+        }
+    }
+
+    private suspend fun transcribeWav(
+        wavFile: File, key: String, bpm: Int, numerator: Int, denominator: Int, quantum: Double,
+    ) {
+        val title = "听音识谱_${java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date())}"
+        PythonBridge.transcribeAudioToJianpu(
+            wavPath = wavFile.absolutePath,
+            title = title,
+            key = key,
+            bpm = bpm,
+            numerator = numerator,
+            denominator = denominator,
+            quantum = quantum,
+        ).onSuccess { result ->
+            _uiState.update {
+                it.copy(
+                    audioTranscribeState = it.audioTranscribeState.copy(
+                        isProcessing = false,
+                        lastResult = result,
+                        errorMessage = null,
+                    )
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    audioTranscribeState = it.audioTranscribeState.copy(
+                        isProcessing = false,
+                        errorMessage = err.message ?: "听音识谱失败",
+                    )
+                )
             }
         }
     }
@@ -1348,6 +1374,21 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                             notify("打开简谱失败：${err.message}")
                         }
                     }
+                    "staff" -> {
+                        PythonBridge.loadStaff(node.fullPath).onSuccess { doc ->
+                            val state = _uiState.value
+                            val piano = PianoPanelState(instruments = state.instruments, midiStatus = state.midiStatus)
+                            val tab = OpenDocumentTab(
+                                filePath = node.fullPath,
+                                relativePath = node.relativePath,
+                                name = node.name,
+                                kind = "staff",
+                                staffState = StaffEditorState(document = doc, pianoState = piano),
+                            )
+                            addOrActivateTab(tab)
+                            scheduleScoreRender(tab.filePath)
+                        }.onFailure { notify("打开五线谱失败：${it.message}") }
+                    }
                     "drum" -> {
                         PythonBridge.loadDrum(node.fullPath).onSuccess { doc ->
                             val state = _uiState.value
@@ -1418,7 +1459,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         invalidatePlayback()
         _uiState.update { it.copy(activeTabPath = filePath) }
         val tab = _uiState.value.openTabs.firstOrNull { it.filePath == filePath }
-        if (tab?.kind == "jianpu" && tab.scoreState?.renderResult == null) {
+        if ((tab?.kind == "jianpu" && tab.scoreState?.renderResult == null) ||
+            (tab?.kind == "staff" && tab.staffState?.preview == null)
+        ) {
             scheduleScoreRender(filePath)
         }
     }
@@ -1475,6 +1518,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             "jianpu" -> PythonBridge.saveScore(tab.filePath, payload).onSuccess { saved ->
                 updateTab(tab.filePath) { it.copy(dirty = false, scoreState = it.scoreState?.copy(document = saved)) }
             }
+            "staff" -> PythonBridge.saveStaff(tab.filePath, payload).onSuccess { saved ->
+                updateTab(tab.filePath) { it.copy(dirty = false, staffState = it.staffState?.copy(document = saved)) }
+            }
             "drum" -> PythonBridge.saveDrum(tab.filePath, payload).onSuccess { saved ->
                 updateTab(tab.filePath) { it.copy(dirty = false, drumState = it.drumState?.copy(document = saved)) }
             }
@@ -1495,6 +1541,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun undoActiveTab() {
         viewModelScope.launch {
             mutationMutex.withLock {
+                if (!finishRecordingLocked()) return@withLock
                 val tab = _uiState.value.activeTab ?: return@withLock
                 val previous = tab.undoStack.lastOrNull() ?: return@withLock
                 invalidatePlayback()
@@ -1512,6 +1559,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                     selectedNote = null,
                                     slurAnchor = null,
                                 ),
+                            )
+                        }
+                        scheduleScoreRender(tab.filePath)
+                    }
+                    is UndoSnapshot.Staff -> {
+                        val currentDoc = tab.staffState?.document ?: return@withLock
+                        updateTab(tab.filePath) { t ->
+                            t.copy(
+                                dirty = true,
+                                undoStack = t.undoStack.dropLast(1),
+                                redoStack = (t.redoStack + UndoSnapshot.Staff(currentDoc)).takeLast(MAX_UNDO_DEPTH),
+                                staffState = t.staffState?.copy(document = previous.document),
                             )
                         }
                         scheduleScoreRender(tab.filePath)
@@ -1549,6 +1608,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun redoActiveTab() {
         viewModelScope.launch {
             mutationMutex.withLock {
+                if (!finishRecordingLocked()) return@withLock
                 val tab = _uiState.value.activeTab ?: return@withLock
                 val next = tab.redoStack.lastOrNull() ?: return@withLock
                 invalidatePlayback()
@@ -1566,6 +1626,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                     selectedNote = null,
                                     slurAnchor = null,
                                 ),
+                            )
+                        }
+                        scheduleScoreRender(tab.filePath)
+                    }
+                    is UndoSnapshot.Staff -> {
+                        val currentDoc = tab.staffState?.document ?: return@withLock
+                        updateTab(tab.filePath) { t ->
+                            t.copy(
+                                dirty = true,
+                                undoStack = (t.undoStack + UndoSnapshot.Staff(currentDoc)).takeLast(MAX_UNDO_DEPTH),
+                                redoStack = t.redoStack.dropLast(1),
+                                staffState = t.staffState?.copy(document = next.document),
                             )
                         }
                         scheduleScoreRender(tab.filePath)
@@ -1641,11 +1713,85 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         scheduleScoreRender(filePath)
     }
 
+    private suspend fun renderStaff(tab: OpenDocumentTab, editor: StaffEditorState) {
+        val path = tab.filePath
+        val ui = _uiState.value
+        val output = File(previewCacheDir, "staff_${java.util.UUID.randomUUID()}.png")
+        updateTab(path) { it.copy(staffState = it.staffState?.copy(rendering = true, error = null)) }
+        PythonBridge.renderStaffPreview(
+            editor.document.staffJson, output.absolutePath, ui.themeId.key, ui.defaultBarsPerRow,
+            DEFAULT_SCORE_RENDER_WIDTH,
+        ).onSuccess { preview ->
+            updateTab(path) { it.copy(staffState = it.staffState?.copy(preview = preview, rendering = false)) }
+            editor.preview?.let { File(it.pngPath).delete() }
+        }.onFailure { err ->
+            output.delete()
+            updateTab(path) {
+                it.copy(staffState = it.staffState?.copy(rendering = false, error = err.message ?: "五线谱渲染失败"))
+            }
+            notify("五线谱渲染失败：${err.message}")
+        }
+    }
+
+    fun convertActiveToStaff() {
+        val sourcePath = _uiState.value.activeTabPath ?: return
+        changeWorkspace(affected = { false }) {
+            val state = _uiState.value
+            val project = state.activeProject ?: return@changeWorkspace
+            val tab = state.openTabs.firstOrNull { it.filePath == sourcePath } ?: return@changeWorkspace
+            val source = tab.scoreState?.document?.sourceText ?: return@changeWorkspace
+            val converted = PythonBridge.convertToStaff(source).getOrElse {
+                notify("转换失败：${it.message}")
+                return@changeWorkspace
+            }
+            val target = File(tab.name).nameWithoutExtension + ".staff"
+            // Import-exclusive creation selects a new name if that project file already exists.
+            PythonBridge.importExternalDocument(project.path, target, converted.staffJson)
+                .onSuccess { created ->
+                    refreshProjectsListOnly()
+                    loadProjectTreeAndAutoOpen(project.path, autoOpenFirst = false)
+                    openDocument(TreeNode(created.relativePath, created.name, "staff", fullPath = created.fullPath))
+                    notify("已转换为新五线谱：${created.name}")
+                }.onFailure { notify("保存五线谱失败：${it.message}") }
+        }
+    }
+
+    fun editStaff(filePath: String, operation: String) {
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val tab = _uiState.value.openTabs.firstOrNull { it.filePath == filePath } ?: return@withLock
+                val editor = tab.staffState ?: return@withLock
+                if (editor.pianoState.isRecording) return@withLock
+                PythonBridge.editStaff(editor.document.staffJson, operation)
+                    .onSuccess { commitStaff(filePath, it) }
+                    .onFailure { notify("编辑五线谱失败：${it.message}") }
+            }
+        }
+    }
+
+    private fun commitStaff(filePath: String, next: StaffDocument) {
+        invalidatePlayback()
+        updateTab(filePath) { tab ->
+            val editor = tab.staffState ?: return@updateTab tab
+            tab.copy(
+                dirty = true,
+                staffState = editor.copy(document = next.copy(filePath = filePath)),
+                undoStack = (tab.undoStack + UndoSnapshot.Staff(editor.document)).takeLast(MAX_UNDO_DEPTH),
+                redoStack = emptyList(),
+            )
+        }
+        scheduleScoreRender(filePath)
+    }
+
     private fun scheduleScoreRender(filePath: String) {
         renderJobs[filePath]?.cancel()
         renderJobs[filePath] = viewModelScope.launch {
             val state = _uiState.value
             val tab = state.openTabs.firstOrNull { it.filePath == filePath } ?: return@launch
+            if (tab.staffState != null) {
+                renderStaff(tab, tab.staffState)
+                return@launch
+            }
             val scoreState = tab.scoreState ?: return@launch
             updateTab(filePath) { t ->
                 t.copy(scoreState = t.scoreState?.copy(isRendering = true))
@@ -1958,155 +2104,85 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         },
-        pianoActions = PianoPanelActions(
-            onToggleExpanded = {
-                updateTab(filePath) { t ->
-                    val s = t.scoreState ?: return@updateTab t
-                    val nextExpanded = !s.pianoState.expanded
-                    if (nextExpanded) {
-                        liveAudioEngine.prewarmPianoRange(
-                            s.pianoState.startOctave,
-                            s.pianoState.keyboardInstrument,
-                        )
-                    }
-                    t.copy(
-                        scoreState = s.copy(
-                            pianoState = s.pianoState.copy(expanded = nextExpanded)
-                        )
-                    )
-                }
-            },
-            onSelectKeyboardInstrument = { inst ->
-                updateTab(filePath) { t ->
-                    val s = t.scoreState ?: return@updateTab t
-                    liveAudioEngine.prewarmPianoRange(s.pianoState.startOctave, inst)
-                    t.copy(
-                        scoreState = s.copy(
-                            pianoState = s.pianoState.copy(keyboardInstrument = inst)
-                        )
-                    )
-                }
-            },
-            onChangeStartOctave = { octave ->
-                val clamped = octave.coerceIn(2, 5)
-                updateTab(filePath) { t ->
-                    val s = t.scoreState ?: return@updateTab t
-                    liveAudioEngine.prewarmPianoRange(clamped, s.pianoState.keyboardInstrument)
-                    t.copy(
-                        scoreState = s.copy(
-                            pianoState = s.pianoState.copy(
-                                startOctave = clamped,
-                                heldPitches = emptySet(),
-                            )
-                        )
-                    )
-                }
-            },
-            onChangeRecordingQuantum = { quantum ->
-                val valid = when (quantum) {
-                    0.5, 0.25, 0.125 -> quantum
-                    else -> 0.5
-                }
-                updateTab(filePath) { t ->
-                    val s = t.scoreState ?: return@updateTab t
-                    t.copy(
-                        scoreState = s.copy(
-                            pianoState = s.pianoState.copy(recordingQuantum = valid)
-                        )
-                    )
-                }
-            },
-            onRefreshMidi = {
-                midiInputManager.refreshDevices()
-                notify(midiInputManager.status.value.statusText)
-            },
-            onNoteOn = { pitch, velocity ->
-                onPianoNoteOn(pitch, velocity, source = "touch")
-            },
-            onNoteOff = { pitch ->
-                onPianoNoteOff(pitch, source = "touch")
-            },
-            onStartRecording = { startRecording(filePath) },
-            onFinishRecording = { finishRecording(filePath) },
-            onExportRecordedMidi = { exportRecordedMidi(filePath) },
-        ),
+        pianoActions = pianoActionsFor(filePath),
     )
 
-    // =========================================================================
-    // Live Piano & Recording Session
-    // =========================================================================
-
-    fun onPianoNoteOn(pitch: Int, velocity: Int = 100, source: String = "touch") {
-        val active = _uiState.value.activeTab ?: return
-        val scoreState = active.scoreState ?: return
-        val instrument = scoreState.pianoState.keyboardInstrument
-        liveAudioEngine.playNote(pitch, instrument, velocity)
-
-        updateTab(active.filePath) { t ->
-            val s = t.scoreState ?: return@updateTab t
-            t.copy(
-                scoreState = s.copy(
-                    pianoState = s.pianoState.copy(
-                        heldPitches = s.pianoState.heldPitches + pitch,
-                    )
-                )
-            )
-        }
-
-        if (scoreState.pianoState.isRecording && activeRecordingTabPath == active.filePath) {
-            val sessionId = sessionIdFor(active.filePath)
-            viewModelScope.launch {
-                mutationMutex.withLock {
-                    if (activeRecordingTabPath != active.filePath) return@withLock
-                    PythonBridge.recordNoteOn(sessionId, pitch, velocity, source).onSuccess { step ->
-                        updateTab(active.filePath) { t ->
-                            val s = t.scoreState ?: return@updateTab t
-                            t.copy(
-                                scoreState = s.copy(
-                                    document = s.document.copy(sourceText = step.sourceText),
-                                    pianoState = s.pianoState.copy(recordedNoteCount = step.noteCount),
-                                )
-                            )
-                        }
-                        scheduleScoreRender(active.filePath)
-                    }.onFailure { notify("录制音符失败：${it.message}") }
+    fun pianoActionsFor(filePath: String) = PianoPanelActions(
+        onToggleExpanded = {
+            updateTab(filePath) { tab ->
+                tab.withPiano { piano ->
+                    if (!piano.expanded) {
+                        liveAudioEngine.prewarmPianoRange(piano.startOctave, piano.keyboardInstrument)
+                    }
+                    piano.copy(expanded = !piano.expanded)
                 }
             }
-        }
+        },
+        onSelectKeyboardInstrument = { instrument ->
+            updateTab(filePath) { tab ->
+                tab.withPiano { piano ->
+                    liveAudioEngine.prewarmPianoRange(piano.startOctave, instrument)
+                    piano.copy(keyboardInstrument = instrument)
+                }
+            }
+        },
+        onChangeStartOctave = { octave ->
+            val clamped = octave.coerceIn(2, 5)
+            updateTab(filePath) { tab ->
+                tab.withPiano { piano ->
+                    liveAudioEngine.prewarmPianoRange(clamped, piano.keyboardInstrument)
+                    piano.copy(startOctave = clamped, heldPitches = emptySet())
+                }
+            }
+        },
+        onChangeRecordingQuantum = { quantum ->
+            val valid = if (quantum == 0.25 || quantum == 0.125) quantum else 0.5
+            updateTab(filePath) { tab -> tab.withPiano { it.copy(recordingQuantum = valid) } }
+        },
+        onRefreshMidi = {
+            midiInputManager.refreshDevices()
+            notify(midiInputManager.status.value.statusText)
+        },
+        onNoteOn = { pitch, velocity -> onPianoNoteOn(pitch, velocity, source = "touch") },
+        onNoteOff = { pitch -> onPianoNoteOff(pitch, source = "touch") },
+        onStartRecording = { startRecording(filePath) },
+        onFinishRecording = { finishRecording(filePath) },
+        onExportRecordedMidi = { exportRecordedMidi(filePath) },
+    )
+
+    fun onPianoNoteOn(pitch: Int, velocity: Int = 100, source: String = "touch") {
+        if (_uiState.value.recordingFailure != null) return
+        val tab = _uiState.value.activeTab ?: return
+        val piano = tab.piano ?: return
+        liveAudioEngine.playNote(pitch, piano.keyboardInstrument, velocity)
+        updateTab(tab.filePath) { t -> t.withPiano { it.copy(heldPitches = it.heldPitches + pitch) } }
+        if (piano.isRecording) recordKey(tab, pitch, velocity, source)
     }
 
     fun onPianoNoteOff(pitch: Int, source: String = "touch") {
-        val active = _uiState.value.activeTab ?: return
-        val scoreState = active.scoreState ?: return
-        updateTab(active.filePath) { t ->
-            val s = t.scoreState ?: return@updateTab t
-            t.copy(
-                scoreState = s.copy(
-                    pianoState = s.pianoState.copy(
-                        heldPitches = s.pianoState.heldPitches - pitch,
-                    )
-                )
-            )
-        }
+        if (_uiState.value.recordingFailure != null) return
+        val tab = _uiState.value.activeTab ?: return
+        val piano = tab.piano ?: return
+        updateTab(tab.filePath) { t -> t.withPiano { it.copy(heldPitches = it.heldPitches - pitch) } }
+        if (piano.isRecording) recordKey(tab, pitch, null, source)
+    }
 
-        if (scoreState.pianoState.isRecording && activeRecordingTabPath == active.filePath) {
-            val sessionId = sessionIdFor(active.filePath)
-            viewModelScope.launch {
-                mutationMutex.withLock {
-                    if (activeRecordingTabPath != active.filePath) return@withLock
-                    PythonBridge.recordNoteOff(sessionId, pitch, source).onSuccess { step ->
-                        updateTab(active.filePath) { t ->
-                            val s = t.scoreState ?: return@updateTab t
-                            t.copy(
-                                scoreState = s.copy(
-                                    document = s.document.copy(sourceText = step.sourceText),
-                                    pianoState = s.pianoState.copy(recordedNoteCount = step.noteCount),
-                                )
-                            )
-                        }
-                        scheduleScoreRender(active.filePath)
-                    }.onFailure { notify("录制音符失败：${it.message}") }
-                }
+    private fun recordKey(tab: OpenDocumentTab, pitch: Int, velocity: Int?, source: String) {
+        val path = tab.filePath
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                if (activeRecordingTabPath != path) return@withLock
+                val sessionId = sessionIdFor(path)
+                val result = if (velocity == null) PythonBridge.recordNoteOff(sessionId, pitch, source)
+                    else PythonBridge.recordNoteOn(sessionId, pitch, velocity, source)
+                result.onSuccess { step ->
+                    updateTab(path) { current ->
+                        val counted = current.withPiano { it.copy(recordedNoteCount = step.noteCount) }
+                        val score = counted.scoreState ?: return@updateTab counted
+                        counted.copy(scoreState = score.copy(document = score.document.copy(sourceText = step.sourceText)))
+                    }
+                    if (tab.kind == "jianpu") scheduleScoreRender(path)
+                }.onFailure { notify("录制音符失败：${it.message}") }
             }
         }
     }
@@ -2115,28 +2191,22 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             mutationMutex.withLock {
                 val tab = _uiState.value.openTabs.firstOrNull { it.filePath == filePath } ?: return@withLock
-                val scoreState = tab.scoreState ?: return@withLock
+                val piano = tab.piano ?: return@withLock
                 if (activeRecordingTabPath != null || _uiState.value.activeTabPath != filePath) return@withLock
 
                 val sessionId = sessionIdFor(filePath)
-                preRecordingSnapshot = scoreState.document
+                preRecordingSnapshot = tab.scoreState?.document
                 activeRecordingTabPath = filePath
                 lastRecordedSessionId = sessionId
                 lastRecordedTabPath = filePath
 
-                val quantum = scoreState.pianoState.recordingQuantum
-                PythonBridge.startRecording(sessionId, scoreState.document.sourceText, quantum).onSuccess {
-                    updateTab(filePath) { t ->
-                        val s = t.scoreState ?: return@updateTab t
-                        t.copy(
-                            scoreState = s.copy(
-                                pianoState = s.pianoState.copy(
-                                    isRecording = true,
-                                    recordedNoteCount = 0,
-                                )
-                            )
-                        )
-                    }
+                val result = if (tab.staffState != null) {
+                    PythonBridge.startStaffRecording(sessionId, tab.staffState.document.staffJson, piano.recordingQuantum)
+                } else {
+                    PythonBridge.startRecording(sessionId, requireNotNull(tab.scoreState).document.sourceText, piano.recordingQuantum)
+                }
+                result.onSuccess {
+                    updateTab(filePath) { t -> t.withPiano { it.copy(isRecording = true, recordedNoteCount = 0) } }
                     notify("开始录制：请弹奏触屏钢琴或外接 MIDI 键盘")
                 }.onFailure { err ->
                     activeRecordingTabPath = null
@@ -2155,12 +2225,53 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun resolveFailedRecording(discard: Boolean) {
+        if (_uiState.value.recordingFailure == null) return
+        _uiState.update { it.copy(recordingFailure = null) }
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val path = activeRecordingTabPath ?: return@withLock
+                if (discard) {
+                    updateTab(path) { it.discardTake(preRecordingSnapshot) }
+                    activeRecordingTabPath = null
+                    preRecordingSnapshot = null
+                    lastRecordedSessionId = null
+                    lastRecordedTabPath = null
+                    scheduleScoreRender(path)
+                } else {
+                    finishRecordingLocked()
+                }
+            }
+        }
+    }
+
     private suspend fun finishRecordingLocked(): Boolean {
         val filePath = activeRecordingTabPath ?: return true
         val sessionId = sessionIdFor(filePath)
+        if (_uiState.value.openTabs.any { it.filePath == filePath && it.staffState != null }) {
+            val staff = PythonBridge.finishStaffRecording(sessionId).getOrElse {
+                val message = it.message ?: "结束五线谱录制失败"
+                _uiState.update { state -> state.copy(recordingFailure = message) }
+                return false
+            }
+            activeRecordingTabPath = null
+            preRecordingSnapshot = null
+            if (staff.noteCount > 0) commitStaff(filePath, staff)
+            updateTab(filePath) { tab ->
+                tab.withPiano {
+                    it.copy(
+                        isRecording = false, heldPitches = emptySet(), recordedNoteCount = staff.noteCount,
+                        hasRecordingToExport = staff.noteCount > 0,
+                    )
+                }
+            }
+            notify("五线谱录制完成，已写入 ${staff.noteCount} 个音符")
+            return true
+        }
         val snapshotBefore = preRecordingSnapshot
         val finished = PythonBridge.finishRecording(sessionId).getOrElse {
-            notify("结束录制失败，已保留当前工作区：${it.message}")
+            val message = it.message ?: "结束录制失败"
+            _uiState.update { state -> state.copy(recordingFailure = message) }
             return false
         }
         activeRecordingTabPath = null
@@ -2203,7 +2314,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun exportRecordedMidi(filePath: String) {
         val tab = _uiState.value.openTabs.firstOrNull { it.filePath == filePath } ?: return
-        val scoreState = tab.scoreState ?: return
+        val piano = tab.piano ?: return
         val sessionId = if (lastRecordedTabPath == filePath && lastRecordedSessionId != null) {
             lastRecordedSessionId!!
         } else {
@@ -2215,7 +2326,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             PythonBridge.exportRecordedMidi(
                 sessionId = sessionId,
-                instrument = scoreState.pianoState.keyboardInstrument,
+                instrument = piano.keyboardInstrument,
                 outputMid = outFile.absolutePath,
             ).onSuccess { res ->
                 notify("已导出录制 MIDI：${outFile.name}")
@@ -2692,8 +2803,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val ext = format.lowercase().removePrefix(".")
-        if (ext == "png" && tab.kind != "jianpu") {
-            notify("仅简谱文件支持导出 PNG 图片")
+        if (ext == "png" && tab.kind != "jianpu" && tab.kind != "staff") {
+            notify("仅简谱和五线谱支持导出 PNG 图片")
             return
         }
         val payload = currentPayloadFor(tab) ?: return
@@ -2746,6 +2857,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun currentPayloadFor(tab: OpenDocumentTab): String? = when (tab.kind) {
         "jianpu" -> tab.scoreState?.document?.sourceText
+        "staff" -> tab.staffState?.document?.staffJson
         "drum" -> tab.drumState?.document?.drumJson
         "mtrack" -> tab.arrangementState?.document?.let {
             it.arrJson.ifBlank { buildCanonicalArrangementJson(it) }

@@ -1,11 +1,16 @@
 {
-  "version": "1.1.0",
-  "desktop_commit": "a51e02ab08003bf7c611687752eb2770289bc3eb",
+  "version": "1.2.0",
+  "desktop_commit": "ebba50671dc2ad07641f646b7c2ef05a02d728dc",
   "sha256": {
     "core.py": "d3664481b92e23f9133bd396caaf475654ff87a7e303cd3ca0ba0275f915faec",
     "timeline_ops.py": "fc93bea1ee1386877de66647fc269c3cf53558f556ac3f31404e3d0071f454f1",
     "piano_layout.py": "fb06a8961a991ece0a57dbdd8ce7a8ec8615b305876df3325f58b0509194804b",
-    "project_io.py": "61b567a533ed49257b9158c41fb516321608a65eb37949d01a263c36e4f39f58",
-    "project_bundle.py": "9e0428ecc00210b8fd8e238f783eac912ed8f2baf557ed885a499591bf2f717e"
+    "project_io.py": "159a3e6a6742c08ad81c2da744ac55d1f39c4b409c2140fb29f20046d3166f13",
+    "project_bundle.py": "714f4dc558df32c6740899d28ec18411f73e90a7310abc444486164246142ee0",
+    "staff.py": "17b22d334be1edcadbbed9a8ffee85648ca356bc09bc7721ac2973727a703272",
+    "staff_convert.py": "b3045861a5d409e0df305d56e3343981d5cd9604b73d4c1ffd986e7fdeb7ba57",
+    "staff_editing.py": "8bbae1b6ab343aec6a83613f8b77a1c294d8c749f0177fb2461204db0e8a1b42",
+    "staff_render.py": "0ff36573104a11045a827ebafa37baea0a4b89aac14fada755f517e8d7f82889",
+    "beat_status.py": "93994bf39c8c9cd66b3a87821bbcd2419da7e54ec81feb5648233a24b0318650"
   }
 }

@@ -70,6 +70,8 @@ def _trash_item_kind(entry: Path) -> str:
         return 'drum'
     if ext == '.mtrack':
         return 'mtrack'
+    if ext == '.staff':
+        return 'staff'
     return 'folder' if entry.is_dir() else 'jianpu'
 
 
@@ -296,17 +298,18 @@ class ProjectWorkspace:
     def list_assets(self) -> list[Path]:
         """All visible project documents: notation, drum patterns and arrangements."""
         return sorted((p for p in self.root.rglob('*')
-                       if p.is_file() and p.suffix.lower() in ('.jianpu', '.drum', '.mtrack')
+                       if p.is_file() and p.suffix.lower() in ('.jianpu', '.drum', '.mtrack', '.staff')
                        and not p.is_symlink() and p.resolve().is_relative_to(self.root)
                        and not any(part.startswith('.') for part in p.relative_to(self.root).parts)),
                       key=lambda p: str(p.relative_to(self.root)).casefold())
 
     def new_asset(self, relative: str, kind: str) -> Path:
-        """Create a .drum/.mtrack safely, without overwriting existing files."""
+        """Create a .drum/.mtrack/.staff safely, without overwriting existing files."""
         from .drums import default_drum_pattern
         from .arrangement import Arrangement
-        if kind not in ('drum', 'mtrack'):
-            raise WorkspaceError('只支持 drum 或 mtrack')
+        from .staff import default_staff_score
+        if kind not in ('drum', 'mtrack', 'staff'):
+            raise WorkspaceError('只支持 drum、staff 或 mtrack')
         path = self.resolve(relative)
         if path.suffix.lower() != '.' + kind:
             raise WorkspaceError(f'文件后缀必须是 .{kind}')
@@ -315,7 +318,8 @@ class ProjectWorkspace:
             raise FileExistsError(f'同名文件已存在：{path.name}')
         if not path.parent.is_dir():
             raise WorkspaceError('上级目录不存在')
-        data = (default_drum_pattern(path.stem).to_dict() if kind == 'drum' else
+        data = (default_staff_score(path.stem, bars=1).to_dict() if kind == "staff" else
+                default_drum_pattern(path.stem).to_dict() if kind == 'drum' else
                 Arrangement(path.stem).to_dict())
         with path.open('x', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
@@ -369,7 +373,7 @@ class ProjectWorkspace:
         new_name = validate_name(new_name)
         if current.is_file():
             ext = current.suffix.lower()
-            if ext not in ('.jianpu', '.drum', '.mtrack'):
+            if ext not in ('.jianpu', '.drum', '.mtrack', '.staff'):
                 raise WorkspaceError('只能重命名 Melody 文档')
             if not new_name.lower().endswith(ext):
                 new_name += ext
@@ -389,7 +393,7 @@ class ProjectWorkspace:
         target = self.resolve(raw)
         if not target.exists():
             raise WorkspaceError('要删除的项目项已不存在')
-        if not (target.is_file() and target.suffix.lower() in ('.jianpu', '.drum', '.mtrack')
+        if not (target.is_file() and target.suffix.lower() in ('.jianpu', '.drum', '.mtrack', '.staff')
                 or target.is_dir()):
             raise WorkspaceError('只能删除 Melody 文件或项目子文件夹')
         _soft_trash(target, trash_base=self.root.parent)

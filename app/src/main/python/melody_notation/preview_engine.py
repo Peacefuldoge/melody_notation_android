@@ -15,7 +15,7 @@ from .wav_io import write_wav_pcm16
 def render_preview(kind, data, path, instrument, speed, output):
     """Offline preview renderer; speed is applied to musical events, not pitch."""
     speed = float(speed)
-    if kind == 'jianpu':
+    if kind in ('jianpu', 'staff'):
         arr = synthesize(data, instrument, SAMPLE_RATE, speed=speed)
     elif kind == 'drum':
         p = data

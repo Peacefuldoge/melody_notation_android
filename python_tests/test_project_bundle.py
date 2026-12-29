@@ -52,6 +52,52 @@ def test_pack_preserves_tree(project, tmp_path):
         bundle.pack_project(project, archive)
 
 
+def test_invalid_staff_cannot_replace_saved_score(project):
+    from melody_notation.staff import default_staff_score
+
+    score = default_staff_score(bars=1)
+    saved = score.save(project / "原件.staff")
+    original = saved.read_bytes()
+    score.staves[0].voices[0].measures[0][0].beats = 5
+    with pytest.raises(ValueError, match="measure 1"):
+        score.save(saved)
+    assert saved.read_bytes() == original
+
+
+def test_bundle_rejects_unplayable_staff(project, tmp_path, monkeypatch):
+    from melody_notation.staff import default_staff_score
+
+    score = default_staff_score(bars=1)
+    score.staves[0].voices[0].measures[0][0].beats = 5
+    (project / "失拍.staff").write_text(json.dumps(score.to_dict()), encoding="utf8")
+    archive = tmp_path / "broken.melodypack"
+    with pytest.raises(ValueError, match="失拍[.]staff.*measure 1"):
+        bundle.pack_project(project, archive)
+    assert not archive.exists()
+    # A client without staff.v1 can forward the unchanged bytes.
+    with monkeypatch.context() as older:
+        older.setattr(bundle, "StaffScore", None)
+        bundle.pack_project(project, archive)
+    report = bundle.inspect_bundle(archive)
+    assert report["status"] == "blocked"
+    assert "失拍.staff" in str(report) and "measure 1" in str(report)
+    with pytest.raises(ValueError):
+        bundle.import_project_copy(archive, tmp_path / "blocked")
+    assert not (tmp_path / "blocked").exists()
+
+
+def test_draft_melody_only_blocks_pack_if_used_by_an_arrangement(project, tmp_path):
+    draft = project / "草稿.jianpu"
+    draft.write_text(blank_score_text().replace("| |", "| 1 |"), encoding="utf8")
+    bundle.pack_project(project, tmp_path / "draft.melodypack")
+    path = project / "编排/主.mtrack"
+    data = json.loads(path.read_text(encoding="utf8"))
+    data["tracks"][-1].update(kind="melody", clips=[{"source": draft.name}])
+    path.write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(ValueError, match="主[.]mtrack.*草稿[.]jianpu.*Measure 1"):
+        bundle.pack_project(project, tmp_path / "incomplete.melodypack")
+
+
 def test_missing_muted_clip(project, tmp_path):
     (project / "乙/鼓.drum").unlink()
     with pytest.raises(ValueError, match="乙/鼓.drum"):

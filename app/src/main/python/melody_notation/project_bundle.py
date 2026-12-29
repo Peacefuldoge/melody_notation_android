@@ -86,7 +86,7 @@ def _json(content):
     return obj
 
 
-def _verify_clips(data, lengths):
+def _verify_clips(data, lengths, drafts):
     """Read the raw paths even for muted/solo tracks and unsupported extensions."""
     for i, track in enumerate(data.get("tracks", []), 1):
         expected = {"melody": ".jianpu", "drum": ".drum", "staff": ".staff"}.get(track.get("kind", "melody"))
@@ -95,6 +95,8 @@ def _verify_clips(data, lengths):
             _portable(source)
             where = f"音轨 {i} 片段 {j} ({source})"
             _check(source in lengths, f"{where} 缺少素材")
+            if source in drafts:
+                raise ValueError(f"{where} 引用的简谱尚未完成 · {drafts[source]}")
             _check(expected is None or Path(source).suffix.lower() == expected, f"{where} 素材类型不匹配")
             length = lengths[source]
             start, end = clip.get("trim_start", 0), clip.get("trim_end")
@@ -108,22 +110,12 @@ def _verify_clips(data, lengths):
                        f"{where} 裁剪超过素材的 {length:g} 拍")
 
 
-def _check_staff_keys(raw, saved):
-    if isinstance(raw, dict):
-        if raw.keys() - saved.keys():
-            raise UnsupportedDocument("五线谱含未知字段")
-        for key, value in raw.items():
-            _check_staff_keys(value, saved[key])
-    elif isinstance(raw, list):
-        for original, encoded in zip(raw, saved):
-            _check_staff_keys(original, encoded)
-
-
 class _Project:
     """Parse one asset at a time without retaining an uncompressed project in memory."""
     def __init__(self):
         self.name = ""
         self.lengths = {}
+        self.drafts = {}
         self.features = set()
         self.issues = []
 
@@ -136,6 +128,11 @@ class _Project:
         try:
             if suffix == ".jianpu":
                 score = parse_text(content.decode("utf8"), strict=False)
+                # A standalone draft is portable. Arrangement playback requires
+                # strict timing, including after a muted track is unmuted.
+                issues = score.validate()
+                if issues:
+                    self.drafts[path] = issues[0]
                 self.lengths[path] = sum(n.beats for bar in score.measures for n in bar)
                 return
             data = _json(content)
@@ -151,12 +148,11 @@ class _Project:
                 self.features.add("staff.v1")
                 if StaffScore is None or data.get("version") != 1 or data.get("format") != "melody-staff":
                     raise UnsupportedDocument("此版本不支持该五线谱")
-                score = StaffScore.from_dict(data, strict=False)
-                _check_staff_keys(data, score.to_dict())
+                score = StaffScore.from_dict(data, strict=True)
                 self.lengths[path] = score.measure_count * score.beats_per_bar
             elif suffix == ".mtrack":
                 if data.get("version") == 1:
-                    _verify_clips(data, self.lengths)
+                    _verify_clips(data, self.lengths, self.drafts)
                 Arrangement.from_dict(data)
         except UnsupportedDocument as exc:
             self.issues.append(f"{path} · {exc}")

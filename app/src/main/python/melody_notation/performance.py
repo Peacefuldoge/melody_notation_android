@@ -13,12 +13,27 @@ from time import perf_counter
 from typing import Callable
 
 from .core import KEYS, SCALE, Note, Score
+from .staff import VALID_DENOMINATORS, StaffEvent, StaffPitch, StaffScore
+from .staff_convert import pitch_from_midi
+from .staff_editing import merge_bar_rests as merge_staff_bar_rests
 from .editing import merge_bar_rests
 from .midi import INSTRUMENTS
 from .smf import MidiNote, MidiTrack, SimpleMidiFile
 
 # These lengths can be rendered by text_from_score without extensions.
 LENGTHS = (4.0, 3.0, 2.0, 1.75, 1.5, 1.0, .875, .75, .5, .375, .25, .125)
+_STAFF_DURATIONS: tuple[tuple[float, int], ...] = (
+    (4.0, 0),
+    (3.0, 1),
+    (2.0, 0),
+    (1.5, 1),
+    (1.0, 0),
+    (0.75, 1),
+    (0.5, 0),
+    (0.375, 1),
+    (0.25, 0),
+    (0.125, 0),
+)
 VALID_QUANTUMS = (0.5, 0.25, 0.125)
 DEFAULT_KEYS = {
     'A': 60, 'W': 61, 'S': 62, 'E': 63, 'D': 64, 'F': 65, 'T': 66,
@@ -81,7 +96,7 @@ class PerformedNote:
 class PerformanceSession:
     """Record note on/off at monotonic timestamps; project onto score per event."""
 
-    def __init__(self, base: Score, *, quantum: float = .25,
+    def __init__(self, base: Score | StaffScore, *, quantum: float = .25,
                  clock: Callable[[], float] = perf_counter):
         q = float(quantum)
         if q not in VALID_QUANTUMS:
@@ -211,6 +226,136 @@ class PerformanceSession:
             score.measures[bi] = merge_bar_rests(score.measures[bi], bar_size)
         score.validate(strict=True)
         return score
+
+    def staff_measures(
+        self,
+        key: str = 'C',
+        bpm: int = 120,
+        numerator: int = 4,
+        denominator: int = 4,
+        split_grand_staff: bool = True,
+        split_midi: int = 60,
+        *,
+        include_active: bool = True,
+        now: float | None = None,
+    ) -> tuple[list[list[StaffEvent]], list[list[StaffEvent]]]:
+        """Quantize recorded notes into rest-filled `(treble_measures, bass_measures)`.
+
+        Simultaneous quantized notes are grouped into polyphonic `StaffEvent` chords
+        spelled via `pitch_from_midi()`. When `split_grand_staff=True`, notes with
+        `pitch < split_midi` route to bass and `pitch >= split_midi` route to treble;
+        otherwise all notes route to treble and bass is rest-filled to match.
+        """
+        if not 20 <= int(bpm) <= 400:
+            raise ValueError('BPM must be 20..400')
+        if not isinstance(key, str) or key.upper() not in KEYS:
+            raise ValueError(f'Unsupported key: {key!r}')
+        if numerator < 1 or denominator not in VALID_DENOMINATORS:
+            raise ValueError(f'Invalid time signature: {numerator}/{denominator}')
+
+        beats_per_bar = numerator * 4 / denominator
+        quantum = self.quantum
+        bar_ticks = round(beats_per_bar / quantum)
+        if bar_ticks <= 0 or abs(bar_ticks * quantum - beats_per_bar) > 1e-7:
+            raise ValueError('Time signature cannot be expressed on the recording grid')
+
+        played = self.all_notes(include_active=include_active, now=now)
+        if not played:
+            return [], []
+
+        beat_seconds = 60.0 / float(bpm)
+        if split_grand_staff:
+            treble_notes = [n for n in played if n.pitch >= split_midi]
+            bass_notes = [n for n in played if n.pitch < split_midi]
+        else:
+            treble_notes = list(played)
+            bass_notes = []
+
+        def _quantize_staff(staff_notes: list[PerformedNote]) -> list[list[StaffEvent]]:
+            if not staff_notes:
+                return []
+            starts: dict[int, dict[int, int]] = {}
+            boundaries = {0}
+            for note in staff_notes:
+                start_tick = max(0, round((note.start / beat_seconds) / quantum))
+                end_tick = max(start_tick + 1, round((note.end / beat_seconds) / quantum))
+                attacks = starts.setdefault(start_tick, {})
+                attacks[note.pitch] = max(attacks.get(note.pitch, 0), end_tick)
+                boundaries.update((start_tick, end_tick))
+
+            measures: list[list[StaffEvent]] = []
+            cursor_tick = 0
+
+            def _emit_rest(ticks: int) -> None:
+                nonlocal cursor_tick
+                while ticks > 0:
+                    bar_idx = cursor_tick // bar_ticks
+                    while len(measures) <= bar_idx:
+                        measures.append([])
+                    room = bar_ticks - (cursor_tick % bar_ticks)
+                    chunk = min(ticks, room)
+                    measures[bar_idx].append(
+                        StaffEvent(beats=round(chunk * quantum, 6), pitches=[])
+                    )
+                    cursor_tick += chunk
+                    ticks -= chunk
+
+            # Split at every attack and release, then at barlines and notation
+            # boundaries. Each pitch keeps its own attack and release throughout.
+            active: dict[int, tuple[int, int]] = {}
+            ticks = sorted(boundaries)
+            for start, stop in zip(ticks, ticks[1:]):
+                active = {m: span for m, span in active.items() if span[1] > start}
+                for midi, release in starts.get(start, {}).items():
+                    # Multiple input devices can overlap on the same key.
+                    if midi in active:
+                        release = max(release, active[midi][1])
+                    active[midi] = (start, release)
+                if not active:
+                    _emit_rest(stop - start)
+                    continue
+
+                while cursor_tick < stop:
+                    bar_idx, offset = divmod(cursor_tick, bar_ticks)
+                    while len(measures) <= bar_idx:
+                        measures.append([])
+                    room = min(stop - cursor_tick, bar_ticks - offset)
+                    for dur, dots in _STAFF_DURATIONS:
+                        dur_ticks = round(dur / quantum)
+                        if dur_ticks <= room and abs(dur_ticks * quantum - dur) < 1e-7:
+                            break
+                    else:
+                        dur, dots, dur_ticks = quantum, 0, 1
+                    next_tick = cursor_tick + dur_ticks
+                    reattacks = starts.get(next_tick, {})
+                    pitches: list[StaffPitch] = []
+                    for midi, (attack, release) in sorted(active.items()):
+                        pitch = pitch_from_midi(midi, key)
+                        pitch.tie_end = attack < cursor_tick
+                        pitch.tie_start = release > next_tick and midi not in reattacks
+                        pitches.append(pitch)
+                    measures[bar_idx].append(
+                        StaffEvent(beats=dur, dotted=dots, pitches=pitches)
+                    )
+                    cursor_tick = next_tick
+
+            remainder = cursor_tick % bar_ticks
+            if remainder:
+                _emit_rest(bar_ticks - remainder)
+            return measures
+
+        treble_measures = _quantize_staff(treble_notes)
+        bass_measures = _quantize_staff(bass_notes)
+
+        total_bars = max(len(treble_measures), len(bass_measures), 1)
+        while len(treble_measures) < total_bars:
+            treble_measures.append([StaffEvent(beats=beats_per_bar, pitches=[])])
+        while len(bass_measures) < total_bars:
+            bass_measures.append([StaffEvent(beats=beats_per_bar, pitches=[])])
+
+        treble_measures = [merge_staff_bar_rests(bar) for bar in treble_measures]
+        bass_measures = [merge_staff_bar_rests(bar) for bar in bass_measures]
+        return treble_measures, bass_measures
 
     def export_midi(self, path, instrument: str = 'piano', now: float | None = None):
         """Export original timing, velocities and all simultaneous MIDI notes."""

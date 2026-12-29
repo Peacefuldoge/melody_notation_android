@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import numpy as np
+from .staff import StaffScore, staff_timeline_events
 from .core import Score, timeline_events
 from .midi import INSTRUMENTS, export_midi
 from .wav_io import write_wav_pcm16
@@ -170,17 +171,20 @@ _AMBIENCE = {
 }
 
 
-def synthesize(score: Score, instrument: str = 'piano', sr: int = SAMPLE_RATE, speed: float = 1.0) -> np.ndarray:
+def synthesize(score: Score | StaffScore, instrument: str = 'piano', sr: int = SAMPLE_RATE, speed: float = 1.0) -> np.ndarray:
     score.validate(strict=True)
     if instrument not in INSTRUMENTS:
         raise ValueError(f"Unsupported instrument {instrument}")
     if not .25 <= speed <= 4.0:
         raise ValueError('Playback speed must be between 0.25 and 4.0')
-    duration = sum(n.beats for m in score.measures for n in m) * 60 / (score.bpm * speed)
+    beats = (score.measure_count * score.beats_per_bar if isinstance(score, StaffScore)
+             else sum(n.beats for m in score.measures for n in m))
+    duration = beats * 60 / (score.bpm * speed)
     if duration > 600:
         raise ValueError('Audio preview capped at 10 minutes')
     arr = np.zeros(int((duration + .45) * sr), dtype=np.float32)
-    for t0, t1, pitch, velocity in timeline_events(score, speed=speed):
+    timeline = staff_timeline_events if isinstance(score, StaffScore) else timeline_events
+    for t0, t1, pitch, velocity in timeline(score, speed=speed):
         pos = round(t0 * sr)
         sound = _tone(pitch, max(0.03, t1 - t0), instrument, sr) * (velocity / 92)
         length = min(len(sound), len(arr) - pos)
@@ -194,7 +198,7 @@ def synthesize(score: Score, instrument: str = 'piano', sr: int = SAMPLE_RATE, s
     return arr
 
 
-def export_audio(score: Score, path: str | Path, instrument: str = 'piano', sf2: str | None = None) -> Path:
+def export_audio(score: Score | StaffScore, path: str | Path, instrument: str = 'piano', sf2: str | None = None) -> Path:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.suffix.lower() not in ('.wav', '.mp3'):

@@ -99,6 +99,9 @@ def rename_with_references(root: Path, old: Path, new: Path) -> Path:
     for drum in drums:
         if drum.suffix.lower() == '.drum' and drum.is_file() and not drum.is_symlink():
             DrumPattern.load(drum)
+        elif drum.suffix.lower() == '.staff' and drum.is_file() and not drum.is_symlink():
+            from .staff import StaffScore
+            StaffScore.load(drum, strict=False)
 
     updates = []
     for path in root.rglob('*'):

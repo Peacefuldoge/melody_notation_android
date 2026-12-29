@@ -43,7 +43,7 @@ class MicrophoneRecorder {
 
     @SuppressLint("MissingPermission")
     fun start(outputFile: File): Boolean {
-        if (_isRecording.value) return false
+        if (_isRecording.value || recordThread?.isAlive == true) return false
         _error.value = null
         outputFile.parentFile?.mkdirs()
 
@@ -97,6 +97,7 @@ class MicrophoneRecorder {
 
                     while (!stopRequested) {
                         val read = audioRecord.read(readBuf, 0, readBuf.size)
+                        check(read >= 0) { "AudioRecord 读取失败（$read）" }
                         if (read > 0) {
                             var sumSq = 0.0
                             for (i in 0 until read) {
@@ -120,7 +121,8 @@ class MicrophoneRecorder {
 
                     try {
                         audioRecord.stop()
-                    } catch (_: Exception) {
+                    } catch (err: Exception) {
+                        Log.w(TAG, "Could not stop audio capture", err)
                     }
                     fos.flush()
                 }
@@ -131,7 +133,8 @@ class MicrophoneRecorder {
             } finally {
                 try {
                     audioRecord.release()
-                } catch (_: Exception) {
+                } catch (err: Exception) {
+                    Log.w(TAG, "Could not release audio capture", err)
                 }
                 _amplitude.value = 0f
                 _isRecording.value = false
@@ -143,24 +146,34 @@ class MicrophoneRecorder {
         return true
     }
 
-    fun stopAndAwaitFile(): File? {
+    private fun awaitStop(timeout: Long): Boolean {
         stopRequested = true
+        val thread = recordThread ?: return true
         try {
-            recordThread?.join(1500)
-        } catch (_: InterruptedException) {
+            thread.join(timeout)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            _error.value = "等待录音结束被中断"
+            Log.w(TAG, "Recording stop interrupted", interrupted)
+            return false
+        }
+        if (thread.isAlive) {
+            _error.value = "录音仍在结束，请稍后重试"
+            Log.w(TAG, "Audio capture did not stop within $timeout ms")
+            return false
         }
         recordThread = null
+        return true
+    }
+
+    fun stopAndAwaitFile(): File? {
+        if (!awaitStop(1500) || _error.value != null) return null
         val file = currentFile
         return if (file != null && file.isFile && file.length() > 44) file else null
     }
 
     fun cancel() {
-        stopRequested = true
-        try {
-            recordThread?.join(1000)
-        } catch (_: InterruptedException) {
-        }
-        recordThread = null
+        if (!awaitStop(1000)) return
         currentFile?.delete()
         currentFile = null
         _amplitude.value = 0f

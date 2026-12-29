@@ -57,6 +57,10 @@ from .arrangement import (
     resolve_source,
     source_beats,
 )
+from .staff import StaffScore
+from .staff_convert import jianpu_to_staff
+from .staff_mobile import append_recording, apply_edit, staff_payload, staff_preview
+from .staff_render import export_staff_png
 from .timeline_ops import split_clip
 from .project_io import atomic_write_text, check_arrangement_keys
 from .preview_engine import render_preview
@@ -119,6 +123,8 @@ def _doc_kind(path: Path) -> str:
         return 'drum'
     if ext == '.mtrack':
         return 'mtrack'
+    if ext == '.staff':
+        return 'staff'
     return 'unknown'
 
 
@@ -463,7 +469,7 @@ def list_project_tree(project_root: str) -> str:
 def create_document(project_root: str, relative_path: str, kind: str) -> str:
     try:
         kind = str(kind).strip().lower()
-        if kind not in ('jianpu', 'drum', 'mtrack'):
+        if kind not in ('jianpu', 'drum', 'mtrack', 'staff'):
             raise WorkspaceError(f'不支持的文档类型：{kind}')
         rel = str(relative_path).strip().replace('\\', '/')
         if not rel.lower().endswith('.' + kind):
@@ -596,8 +602,8 @@ def import_external_document(project_root: str, filename: str, content_text: str
         ws = ProjectWorkspace(Path(project_root))
         raw_name = Path(str(filename or '').replace('\\', '/')).name.strip()
         ext = Path(raw_name).suffix.lower()
-        if ext not in ('.jianpu', '.drum', '.mtrack'):
-            raise WorkspaceError('仅支持导入 .jianpu、.drum 或 .mtrack 文件')
+        if ext not in ('.jianpu', '.drum', '.mtrack', '.staff'):
+            raise WorkspaceError('仅支持导入 .jianpu、.drum、.staff 或 .mtrack 文件')
         raw_stem = Path(raw_name).stem.strip()
         cleaned_stem = ''.join('_' if c in '/\\:*?"<>|' else c for c in raw_stem).strip('. ')
         if not cleaned_stem:
@@ -607,6 +613,9 @@ def import_external_document(project_root: str, filename: str, content_text: str
         text = str(content_text or '')
         if ext == '.jianpu':
             parse_text(text, strict=False)
+            payload_to_write = text
+        elif ext == '.staff':
+            StaffScore.from_dict(json.loads(text))
             payload_to_write = text
         elif ext == '.drum':
             pattern = DrumPattern.from_dict(json.loads(text))
@@ -1176,6 +1185,8 @@ def render_preview_wav(kind: str, payload: str, file_path: str,
         spd = float(speed)
         if doc_kind == 'jianpu':
             data = parse_text(payload, strict=True)
+        elif doc_kind == 'staff':
+            data = StaffScore.from_dict(json.loads(payload))
         elif doc_kind == 'drum':
             data = DrumPattern.from_dict(json.loads(payload))
         elif doc_kind == 'mtrack':
@@ -1207,17 +1218,19 @@ def export_document(kind: str, payload: str, file_path: str,
         ext = out.suffix.lower()
         inst = str(instrument or 'piano')
 
-        if doc_kind == 'jianpu':
-            score = parse_text(payload, strict=True)
+        if doc_kind in ('jianpu', 'staff'):
+            score = (StaffScore.from_dict(json.loads(payload)) if doc_kind == 'staff'
+                     else parse_text(payload, strict=True))
             if ext == '.wav':
                 written = export_audio(score, out, instrument=inst)
             elif ext == '.mid':
                 written = export_midi(score, out, instrument=inst)
             elif ext == '.png':
                 bpr = max(0, min(8, int(bars_per_row)))
-                written = export_png(score, out, bars_per_row=bpr, theme='light')
+                written = (export_staff_png(score, out, bars_per_row=bpr) if doc_kind == 'staff'
+                           else export_png(score, out, bars_per_row=bpr, theme='light'))
             else:
-                raise ValueError(f'简谱导出仅支持 .wav / .mid / .png，收到：{ext}')
+                raise ValueError(f'乐谱导出仅支持 .wav / .mid / .png，收到：{ext}')
         elif doc_kind == 'drum':
             pattern = DrumPattern.from_dict(json.loads(payload))
             if ext == '.wav':
@@ -1276,25 +1289,47 @@ def _get_session(session_id: str) -> PerformanceSession:
     return session
 
 
+def _start_session(session_id: str, score: Score | StaffScore, quantum: float) -> str:
+    sid = str(session_id).strip()
+    if not sid:
+        raise ValueError('session_id 不能为空')
+    session = PerformanceSession(score, quantum=float(quantum))
+    if isinstance(score, StaffScore):
+        # Check the layout and quantization grid before replacing a previous take.
+        append_recording(session)
+    with _RECORDING_LOCK:
+        if len(_RECORDING_SESSIONS) >= _MAX_RECORDING_SESSIONS and sid not in _RECORDING_SESSIONS:
+            oldest = next(iter(_RECORDING_SESSIONS))
+            del _RECORDING_SESSIONS[oldest]
+        _RECORDING_SESSIONS[sid] = session
+    return _ok({
+        'session_id': sid,
+        'source_text': text_from_score(score) if isinstance(score, Score) else '',
+        'note_count': 0,
+        'quantum': session.quantum,
+    })
+
+
 def start_recording(session_id: str, source_text: str, quantum: float = 0.5) -> str:
     try:
-        sid = str(session_id).strip()
-        if not sid:
-            raise ValueError('session_id 不能为空')
-        q = float(quantum)
-        score = parse_text(source_text, strict=False)
-        session = PerformanceSession(score, quantum=q)
+        return _start_session(session_id, parse_text(source_text, strict=False), quantum)
+    except Exception as exc:
+        return _err(exc)
+
+
+def start_staff_recording(session_id: str, staff_json: str, quantum: float = 0.5) -> str:
+    try:
+        return _start_session(session_id, StaffScore.from_dict(json.loads(staff_json)), quantum)
+    except Exception as exc:
+        return _err(exc)
+
+
+def finish_staff_recording(session_id: str) -> str:
+    try:
         with _RECORDING_LOCK:
-            if len(_RECORDING_SESSIONS) >= _MAX_RECORDING_SESSIONS and sid not in _RECORDING_SESSIONS:
-                oldest = next(iter(_RECORDING_SESSIONS))
-                del _RECORDING_SESSIONS[oldest]
-            _RECORDING_SESSIONS[sid] = session
-        return _ok({
-            'session_id': sid,
-            'source_text': text_from_score(score),
-            'note_count': 0,
-            'quantum': q,
-        })
+            session = _get_session(session_id)
+            session.finish()
+            return _ok(staff_payload(append_recording(session), note_count=len(session.notes)))
     except Exception as exc:
         return _err(exc)
 
@@ -1304,12 +1339,12 @@ def record_note_on(session_id: str, pitch: int, velocity: int, source: str) -> s
         with _RECORDING_LOCK:
             session = _get_session(session_id)
             accepted = session.note_on(int(pitch), int(velocity), source=str(source or 'touch'))
-            projected = session.notation(include_active=True)
+            projected = None if isinstance(session.base, StaffScore) else session.notation(include_active=True)
             note_count = len(session.all_notes(include_active=True))
         return _ok({
             'session_id': str(session_id),
             'accepted': accepted,
-            'source_text': text_from_score(projected),
+            'source_text': text_from_score(projected) if projected is not None else '',
             'note_count': note_count,
         })
     except Exception as exc:
@@ -1321,12 +1356,12 @@ def record_note_off(session_id: str, pitch: int, source: str) -> str:
         with _RECORDING_LOCK:
             session = _get_session(session_id)
             accepted = session.note_off(int(pitch), source=str(source or 'touch'))
-            projected = session.notation(include_active=True)
+            projected = None if isinstance(session.base, StaffScore) else session.notation(include_active=True)
             note_count = len(session.all_notes(include_active=True))
         return _ok({
             'session_id': str(session_id),
             'accepted': accepted,
-            'source_text': text_from_score(projected),
+            'source_text': text_from_score(projected) if projected is not None else '',
             'note_count': note_count,
         })
     except Exception as exc:
@@ -1443,5 +1478,51 @@ def read_harmony_guide(topic: str) -> str:
             'title': harmony.TOPICS[key],
             'content': content,
         })
+    except Exception as exc:
+        return _err(exc)
+
+# =============================================================================
+# Staff notation. Rendering and edits use the same zero-based event coordinates.
+# =============================================================================
+
+def load_staff(file_path: str) -> str:
+    try:
+        return _ok(staff_payload(StaffScore.load(file_path), file_path))
+    except Exception as exc:
+        return _err(exc)
+
+
+def save_staff(file_path: str, staff_json: str) -> str:
+    try:
+        if Path(file_path).suffix.lower() != '.staff':
+            raise ValueError('五线谱必须保存为 .staff')
+        score = StaffScore.from_dict(json.loads(staff_json))
+        score.save(file_path)
+        return _ok(staff_payload(score, file_path))
+    except Exception as exc:
+        return _err(exc)
+
+
+def edit_staff(staff_json: str, operation_json: str) -> str:
+    try:
+        score = StaffScore.from_dict(json.loads(staff_json))
+        return _ok(staff_payload(apply_edit(score, json.loads(operation_json))))
+    except Exception as exc:
+        return _err(exc)
+
+
+def convert_to_staff(source_text: str) -> str:
+    try:
+        score = parse_text(source_text, strict=False)
+        return _ok(staff_payload(jianpu_to_staff(score)))
+    except Exception as exc:
+        return _err(exc)
+
+
+def render_staff_preview(staff_json: str, output_png: str, theme: str,
+                         bars_per_row: int, width: int) -> str:
+    try:
+        score = StaffScore.from_dict(json.loads(staff_json))
+        return _ok(staff_preview(score, output_png, theme, bars_per_row, width))
     except Exception as exc:
         return _err(exc)

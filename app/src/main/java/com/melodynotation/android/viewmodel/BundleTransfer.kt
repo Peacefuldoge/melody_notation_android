@@ -1,10 +1,18 @@
 package com.melodynotation.android.viewmodel
 
 import com.melodynotation.android.bridge.ProjectBundlePreview
+import com.melodynotation.android.bridge.ProjectInfo
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+
+// An imported copy intentionally keeps its manifest. Differentiate it by the actual directory.
+internal val ProjectInfo.displayName: String
+    get() {
+        val folder = File(path).name
+        return if (folder == name || folder.isEmpty()) name else "$name · $folder"
+    }
 
 data class BundlePrompt(
     val preview: ProjectBundlePreview,
@@ -16,7 +24,7 @@ data class BundlePrompt(
 private const val PACK_LIMIT = 64L * 1024 * 1024
 private const val DOCUMENT_LIMIT = 8L * 1024 * 1024
 
-private fun InputStream.copyBounded(output: OutputStream, limit: Long) {
+internal fun InputStream.copyBounded(output: OutputStream, limit: Long) {
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
     var total = 0L
     while (true) {
@@ -37,6 +45,12 @@ internal fun stageBundle(input: InputStream, cache: File, limit: Long = PACK_LIM
     } catch (failure: Exception) {
         staged.delete()
         throw failure
+    }
+}
+
+internal fun deleteStagedBundle(cache: File, file: File) {
+    if (file.parentFile == cache && file.name.startsWith("bundle-") && file.extension == "melodypack") {
+        file.delete()
     }
 }
 

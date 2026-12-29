@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 
+from .beat_status import check_grid, check_reflow, measure_status, restore_extended_ornaments
 from .core import Note, ORNAMENTS, Score, parse_text, text_from_score
 
 DURATIONS = (0.125, 0.25, 0.375, 0.5, 0.75, 0.875, 1, 1.5, 1.75, 2, 3, 4)
@@ -187,20 +188,13 @@ def merge_bar_rests(bar: list[Note], beats_per_bar: float) -> list[Note]:
 
 def bar_beat_status(score: Score, bar: int) -> tuple[float, float, str]:
     """Return ``(actual_beats, expected_beats, status)`` for a 1-based measure."""
-    if not 1 <= bar <= len(score.measures):
-        raise IndexError(f'Measure {bar} out of range (1..{len(score.measures)})')
-    notes = score.measures[bar - 1]
-    expected = round(float(score.beats_per_bar), 4)
-    if not notes:
-        return 0.0, expected, 'empty'
-    actual = round(sum(n.beats for n in notes), 4)
-    if abs(actual - expected) <= 1e-5:
-        return actual, expected, 'ok'
-    return actual, expected, ('short' if actual < expected else 'over')
+    result = measure_status(score, bar)
+    return round(result.actual, 4), round(result.capacity, 4), result.status
 
 
 def reflow_measures(score: Score) -> Score:
     """Re-pack all notes into exact ``beats_per_bar`` measures, merge rests, and pad tail."""
+    check_reflow(score)
     s = deepcopy(score)
     bpb = float(s.beats_per_bar)
     flat_notes = [n for bar in s.measures for n in bar]
@@ -259,6 +253,7 @@ def reflow_measures(score: Score) -> Score:
         k: v for k, v in s.key_changes.items()
         if isinstance(k, int) and 2 <= k <= len(s.measures)
     }
+    restore_extended_ornaments(s)
     return parse_text(text_from_score(s), strict=True)
 
 
@@ -288,6 +283,8 @@ def smart_insert_note(
     if not s.measures:
         s.measures = [[]]
     bpb = float(s.beats_per_bar)
+    if dur > bpb + 1e-5:
+        raise ValueError('新增音符的时值不能超过一个小节')
     new_note = Note(degree=deg, octave=octv, beats=dur, accidental=acc)
 
     last_bar = s.measures[-1]
@@ -305,14 +302,15 @@ def smart_insert_note(
         last_bar[0] = new_note
         bar_no, note_idx = len(s.measures), 1
     else:
-        used = round(sum(n.beats for n in last_bar), 6)
-        if used + dur <= bpb + 1e-5:
+        used, _, remaining, _ = measure_status(s, len(s.measures))
+        if remaining >= dur - 1e-5:
             last_bar.append(new_note)
             bar_no, note_idx = len(s.measures), len(last_bar)
         else:
             # Pad any unfinished space in the previous bar with rests so it stays valid,
             # then start a fresh bar for the new note.
             if used < bpb - 1e-5:
+                check_grid(remaining)
                 for chunk in _split_duration(round(bpb - used, 6)):
                     last_bar.append(Note(degree=0, beats=chunk))
                 s.measures[-1] = merge_bar_rests(last_bar, bpb)

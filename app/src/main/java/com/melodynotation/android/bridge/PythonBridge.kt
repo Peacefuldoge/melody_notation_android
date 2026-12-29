@@ -92,6 +92,30 @@ object PythonBridge {
     suspend fun importProjectBundle(path: String, destination: String): Result<ProjectInfo> =
         callJson("import_project_bundle", path, destination)
 
+    suspend fun loadStaff(filePath: String): Result<StaffDocument> =
+        callJson("load_staff", filePath)
+
+    suspend fun saveStaff(filePath: String, staffJson: String): Result<StaffDocument> =
+        callJson("save_staff", filePath, staffJson)
+
+    suspend fun editStaff(staffJson: String, operation: String): Result<StaffDocument> =
+        callJson("edit_staff", staffJson, operation)
+
+    suspend fun convertToStaff(sourceText: String): Result<StaffDocument> =
+        callJson("convert_to_staff", sourceText)
+
+    suspend fun renderStaffPreview(
+        staffJson: String, outputPng: String, theme: String, barsPerRow: Int, width: Int,
+    ): Result<StaffRenderResult> =
+        callJson("render_staff_preview", staffJson, outputPng, theme, barsPerRow, width)
+
+    suspend fun startStaffRecording(
+        sessionId: String, staffJson: String, quantum: Double,
+    ): Result<RecordingStartResult> = callJson("start_staff_recording", sessionId, staffJson, quantum)
+
+    suspend fun finishStaffRecording(sessionId: String): Result<StaffDocument> =
+        callJson("finish_staff_recording", sessionId)
+
     suspend fun importExternalDocument(
         projectRoot: String,
         filename: String,
@@ -407,7 +431,8 @@ object PythonBridge {
             module()
                 .callAttr("render_single_note_pcm", pitch, instrument, duration)
                 .toJava(ByteArray::class.java)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.e("PythonBridge", "Live note PCM rendering failed", t)
             ByteArray(0)
         }
     }
@@ -420,7 +445,8 @@ object PythonBridge {
             module()
                 .callAttr("render_drum_hit_pcm", sound, kit)
                 .toJava(ByteArray::class.java)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.e("PythonBridge", "Drum PCM rendering failed", t)
             ByteArray(0)
         }
     }

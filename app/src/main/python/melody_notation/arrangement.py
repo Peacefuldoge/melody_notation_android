@@ -22,6 +22,10 @@ from .drums import DrumPattern, DRUM_VOICES, render_drum_hit
 from .smf import MidiNote, MidiTrack, SimpleMidiFile
 from .wav_io import write_wav_pcm16
 from .workspace import MANIFEST
+from .staff import StaffScore, staff_timeline_events
+
+_KIND_EXTENSIONS = {'melody': '.jianpu', 'drum': '.drum', 'staff': '.staff'}
+_EXT_TO_KIND = {ext: kind for kind, ext in _KIND_EXTENSIONS.items()}
 
 
 @dataclass
@@ -56,9 +60,9 @@ class Arrangement:
         if len(self.tracks) > 64:
             raise ValueError('最多支持 64 条音轨')
         for track in self.tracks:
-            if not track.name.strip() or track.kind not in ('melody', 'drum'):
+            if not track.name.strip() or track.kind not in _KIND_EXTENSIONS:
                 raise UnsupportedDocument(f'音轨名称或类型无效：{track.kind}，只读，请保留原件')
-            if track.kind == 'melody' and track.instrument not in INSTRUMENTS:
+            if track.kind in ('melody', 'staff') and track.instrument not in INSTRUMENTS:
                 raise ValueError('未知音轨音色：' + track.instrument)
             for clip in track.clips:
                 if (clip.start_beat < 0 or clip.trim_start < 0 or
@@ -67,7 +71,7 @@ class Arrangement:
                     raise ValueError('片段位置、裁剪范围或音量不合法')
                 if Path(clip.source).is_absolute() or not clip.source.strip():
                     raise ValueError('片段来源必须使用项目内相对路径')
-                ext = '.jianpu' if track.kind == 'melody' else '.drum'
+                ext = _KIND_EXTENSIONS[track.kind]
                 if Path(clip.source).suffix.lower() != ext:
                     raise ValueError(f'{track.name} 的片段需要 {ext} 文件')
 
@@ -131,8 +135,8 @@ def resolve_source(arrangement_path: str | Path, relative: str, project_root: st
     source = (root / rel).resolve()
     if not source.is_relative_to(root) or not source.is_file():
         raise ValueError('片段来源必须是项目内存在的文件：' + relative)
-    if source.suffix.lower() not in ('.jianpu', '.drum'):
-        raise ValueError('片段只能引用 .jianpu 或 .drum 文件')
+    if source.suffix.lower() not in _EXT_TO_KIND:
+        raise ValueError('片段只能引用 .jianpu、.staff 或 .drum 文件')
     return source
 
 
@@ -140,6 +144,9 @@ def source_beats(source: Path) -> float:
     if source.suffix.lower() == '.jianpu':
         s = parse_text(source.read_text(encoding='utf-8'), strict=True)
         return sum(n.beats for bar in s.measures for n in bar)
+    if source.suffix.lower() == '.staff':
+        score = StaffScore.load(source)
+        return score.measure_count * score.beats_per_bar
     return DrumPattern.load(source).beats
 
 
@@ -150,10 +157,10 @@ def add_clip(arr: Arrangement, arrangement_path: str | Path, source_path: str | 
     root = Path(project_root).resolve() if project_root else find_project_root(arrangement_path)
     path = Path(source_path).resolve()
     if not path.is_relative_to(root):
-        raise ValueError('只能加入项目目录内的简谱和鼓点')
+        raise ValueError('只能加入项目目录内的简谱、五线谱和鼓点')
     rel = str(path.relative_to(root)).replace('\\', '/')
     resolve_source(arrangement_path, rel, root)
-    kind = 'melody' if path.suffix.lower() == '.jianpu' else 'drum'
+    kind = _EXT_TO_KIND[path.suffix.lower()]
     if track_index is None:
         arr.tracks.append(Track(name=path.stem, kind=kind))
         track_index = len(arr.tracks) - 1
@@ -185,6 +192,11 @@ def rendered_events(arr: Arrangement, arrangement_path: str | Path, project_root
                     beats = sum(n.beats for bar in score.measures for n in bar)
                     events = [(start * score.bpm / 60, end * score.bpm / 60, pitch, vel, None, '')
                               for start, end, pitch, vel in timeline_events(score)]
+                elif track.kind == 'staff':
+                    score = StaffScore.load(source)
+                    beats = score.measure_count * score.beats_per_bar
+                    events = [(start * score.bpm / 60, end * score.bpm / 60, pitch, vel, None, '')
+                              for start, end, pitch, vel in staff_timeline_events(score)]
                 else:
                     drum = DrumPattern.load(source)
                     beats = drum.beats

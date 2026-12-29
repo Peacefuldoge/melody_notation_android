@@ -1,8 +1,14 @@
 # Android 与桌面端共同验收清单
 
-2026-12-29 · 计划稿。未勾选的项目均待实施或复测，不能作为已经支持的功能说明。
+2026-12-29 · 设备验收清单。下列复合场景保留给真机验收，自动化与模拟器结果单独记录。
 
 主计划保存在桌面仓库 `melody_notation/docs/superpowers/plans/2026-12-29-dual-platform-sync.md`。本页记录 Android 参加每轮验收时需要交付的证据，版本与范围以主计划为准。
+
+## v1.2.0 分支验证
+
+- Android 的 105 项 Python 回归和 15 项 Kotlin 单测通过，已完成本地编译与 Debug APK 安装。共享模块及对应桌面提交见 [shared-core.lock.json](../shared-core.lock.json)。
+- Android 17 模拟器（API 37）通过 SAF 实测工程交换。新建五线谱、保存重开、切换谱表、传回桌面后四个和弦音与时值一致。约 411dp 高的横屏可滚动至键盘和录制工具，本地 WAV 选择与识别通过。
+- 物理设备上的音频、USB-MIDI、麦克风权限、存储空间不足、不同文件提供器仍需专项验收。[双端验证记录](https://github.com/Peacefuldoge/melody_notation/blob/v1.2.0/docs/DUAL_PLATFORM_VALIDATION.md) 列出此前版本和交叉测试范围。
 
 ## 先记录测试环境
 

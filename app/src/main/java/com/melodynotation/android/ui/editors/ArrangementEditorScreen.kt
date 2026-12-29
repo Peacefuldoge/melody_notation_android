@@ -352,7 +352,7 @@ fun ArrangementEditorScreen(
                         color = palette.ink,
                     )
                     Text(
-                        text = "非破坏性编排 · 原始 .jianpu / .drum 保持不变",
+                        text = "非破坏性编排 · 原始 .jianpu / .staff / .drum 保持不变",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.secondary,
                     )
@@ -386,7 +386,7 @@ fun ArrangementEditorScreen(
                                 color = palette.secondary,
                             )
                             Text(
-                                text = "点击“添加素材片段”引入项目中的 .jianpu 旋律或 .drum 鼓点文件。",
+                                text = "点击“添加素材片段”引入项目中的 .jianpu、.staff 或 .drum 文件。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondary,
                             )
@@ -702,7 +702,7 @@ private fun DawTimelineOverviewCard(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val statusSuffix = buildString {
-                                        append(if (track.kind == "drum") "鼓点" else "旋律")
+                                        append(when (track.kind) { "drum" -> "鼓点"; "staff" -> "五线谱"; else -> "旋律" })
                                         if (track.muted) append(" · M")
                                         if (track.solo) append(" · S")
                                     }
@@ -1394,7 +1394,7 @@ private fun ArrangementTrackCard(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = if (track.kind == "drum") "鼓点" else "旋律",
+                            text = when (track.kind) { "drum" -> "鼓点"; "staff" -> "五线谱"; else -> "旋律" },
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.secondary,
                         )
@@ -1484,7 +1484,7 @@ private fun ArrangementTrackCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (track.kind == "melody") {
+                if (track.kind != "drum") {
                     Box {
                         OutlinedButton(
                             onClick = { instMenuExpanded = true },
@@ -1615,11 +1615,11 @@ private fun AddArrangementClipDialog(
     val palette = LocalMelodyPalette.current
     val presetTrack = presetTrackIndex?.let { tracks.getOrNull(it) }
     val filteredAssets = remember(assets, presetTrack) {
-        val validAssets = assets.filter { it.kind == "jianpu" || it.kind == "drum" }
+        val validAssets = assets.filter { it.kind == "jianpu" || it.kind == "staff" || it.kind == "drum" }
         if (presetTrack == null) {
             validAssets
         } else {
-            val expectedKind = if (presetTrack.kind == "drum") "drum" else "jianpu"
+            val expectedKind = if (presetTrack.kind == "melody") "jianpu" else presetTrack.kind
             validAssets.filter { it.kind == expectedKind }
         }
     }
@@ -1636,7 +1636,7 @@ private fun AddArrangementClipDialog(
     // Compatible existing tracks for the chosen asset
     val compatibleTracks = remember(selectedAsset, tracks) {
         val asset = selectedAsset ?: return@remember emptyList<Pair<Int, ArrangementTrackModel>>()
-        val neededKind = if (asset.kind == "drum") "drum" else "melody"
+        val neededKind = if (asset.kind == "jianpu") "melody" else asset.kind
         tracks.mapIndexedNotNull { idx, t -> if (t.kind == neededKind) idx to t else null }
     }
     val effectiveTargetTrackIndex =
@@ -1662,13 +1662,13 @@ private fun AddArrangementClipDialog(
                         text = if (presetTrack != null) {
                             "当前项目中暂无可添加到“${presetTrack.name}”的匹配素材文件。"
                         } else {
-                            "当前项目中暂无 .jianpu 或 .drum 素材文件，请先在项目中新建简谱或鼓点。"
+                            "当前项目中暂无 .jianpu、.staff 或 .drum 素材文件，请先新建对应的乐谱或鼓点。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                     )
                 } else {
-                    Text("选择项目素材 (.jianpu / .drum)", style = MaterialTheme.typography.labelLarge, color = palette.secondary)
+                    Text("选择项目素材 (.jianpu / .staff / .drum)", style = MaterialTheme.typography.labelLarge, color = palette.secondary)
                     filteredAssets.forEach { asset ->
                         val isSelected = selectedAsset?.relativePath == asset.relativePath
                         Row(

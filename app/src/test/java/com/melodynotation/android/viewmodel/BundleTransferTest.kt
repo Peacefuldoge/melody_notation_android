@@ -1,6 +1,7 @@
 package com.melodynotation.android.viewmodel
 
 import com.melodynotation.android.bridge.ProjectBundlePreview
+import com.melodynotation.android.bridge.ProjectInfo
 import java.io.ByteArrayInputStream
 import java.io.File
 import org.junit.Assert.*
@@ -10,6 +11,27 @@ import org.junit.rules.TemporaryFolder
 
 class BundleTransferTest {
     @get:Rule val storage = TemporaryFolder()
+
+    @Test fun importedCopiesHaveDistinctLabelsWithoutRewritingManifest() {
+        val original = ProjectInfo("甲", "/projects/甲")
+        val copy = ProjectInfo("甲", "/projects/甲 (1)")
+        assertEquals("甲", original.displayName)
+        assertNotEquals(original.displayName, copy.displayName)
+        assertTrue(copy.displayName.contains("甲 (1)"))
+        assertEquals(original.name, copy.name)
+    }
+
+    @Test fun cleanupOnlyTargetsBundleFilesInThePrivateCache() {
+        val file = stageBundle(ByteArrayInputStream(byteArrayOf(1, 2)), storage.root)
+        val original = storage.newFile("original.melodypack")
+        val otherCache = storage.newFolder("unrelated")
+        deleteStagedBundle(otherCache, file)
+        deleteStagedBundle(storage.root, original)
+        assertTrue(file.isFile)
+        assertTrue(original.isFile)
+        deleteStagedBundle(storage.root, file)
+        assertFalse(file.exists())
+    }
 
     @Test fun duplicateNamesCreateOnlyFreshCopies() {
         val root = storage.root

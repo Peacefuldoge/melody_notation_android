@@ -104,11 +104,13 @@ import com.melodynotation.android.bridge.TreeNode
 import com.melodynotation.android.ui.editors.ArrangementEditorScreen
 import com.melodynotation.android.ui.editors.DrumEditorScreen
 import com.melodynotation.android.ui.editors.ScoreEditorScreen
+import com.melodynotation.android.ui.editors.StaffEditorScreen
 import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.ui.theme.LocalUiLanguage
 import com.melodynotation.android.ui.theme.UiLanguage
 import com.melodynotation.android.ui.theme.uiText
 import com.melodynotation.android.viewmodel.DraftDecision
+import com.melodynotation.android.viewmodel.displayName
 import com.melodynotation.android.viewmodel.OpenDocumentTab
 import com.melodynotation.android.viewmodel.WorkspaceUiState
 import com.melodynotation.android.viewmodel.WorkspaceViewModel
@@ -117,6 +119,7 @@ import java.util.Locale
 
 private enum class NewFileDialogKind(val kindKey: String, val labelZh: String, val labelEn: String, val ext: String) {
     SCORE("jianpu", "简谱", "Score", ".jianpu"),
+    STAFF("staff", "五线谱", "Staff", ".staff"),
     DRUM("drum", "鼓点", "Drums", ".drum"),
     ARRANGEMENT("mtrack", "多轨工程", "Multitrack", ".mtrack"),
 }
@@ -345,6 +348,7 @@ fun MelodyWorkstationScreen(
             defaultNumerator = activeScore?.numerator ?: 4,
             defaultDenominator = activeScore?.denominator ?: 4,
             onStartRecording = viewModel::startMicTranscribeRecording,
+            onPickWav = viewModel::transcribeLocalWav,
             onStopAndTranscribe = viewModel::stopAndTranscribeMicRecording,
             onCancelRecording = viewModel::cancelMicTranscribeRecording,
             onApplyNewScore = viewModel::applyTranscribedAsNewScore,
@@ -381,7 +385,7 @@ fun MelodyWorkstationScreen(
     projectToDelete?.let { proj ->
         ConfirmDeleteDialog(
             title = "删除项目",
-            message = "确定要将项目「${proj.name}」移入回收站吗？",
+            message = "确定要将项目「${proj.displayName}」移入回收站吗？",
             onConfirm = {
                 projectToDelete = null
                 viewModel.deleteProject(proj)
@@ -444,7 +448,30 @@ fun MelodyWorkstationScreen(
     }
 
     val prompt = uiState.draftPrompt
-    if (prompt != null) {
+    val recordingError = uiState.recordingFailure
+    if (recordingError != null) {
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = palette.surface,
+            title = { Text(uiText("录制未能写入乐谱", "Recording could not be applied")) },
+            text = {
+                Text(
+                    recordingError + uiText("。放弃本次录制将保留录制前的草稿。", ". Discarding this take keeps your previous draft."),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.resolveFailedRecording(discard = false) }) {
+                    Text(uiText("重试", "Retry"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.resolveFailedRecording(discard = true) }) {
+                    Text(uiText("放弃本次录制", "Discard take"), color = palette.error)
+                }
+            },
+        )
+    } else if (prompt != null) {
         val cancel = { viewModel.resolveDrafts(DraftDecision.CANCEL) }
         AlertDialog(
             onDismissRequest = cancel,
@@ -687,7 +714,7 @@ private fun ProjectSidebarPanel(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = uiState.activeProject?.name ?: uiText("未打开项目", "No project open"),
+                            text = uiState.activeProject?.displayName ?: uiText("未打开项目", "No project open"),
                             style = MaterialTheme.typography.titleSmall,
                             color = palette.ink,
                             maxLines = 1,
@@ -719,7 +746,7 @@ private fun ProjectSidebarPanel(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = "${proj.name} (${proj.docCount})",
+                                text = "${proj.displayName} (${proj.docCount})",
                                 color = if (isCurrent) palette.accent else palette.ink,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                             )
@@ -777,6 +804,14 @@ private fun ProjectSidebarPanel(
                     onClick = {
                         showNewFileMenu = false
                         onRequestNewFile(NewFileDialogKind.SCORE)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(uiText("新建五线谱 (.staff)", "New staff (.staff)"), color = palette.ink) },
+                    leadingIcon = { Icon(Icons.Default.MusicNote, null, tint = palette.accent) },
+                    onClick = {
+                        showNewFileMenu = false
+                        onRequestNewFile(NewFileDialogKind.STAFF)
                     },
                 )
                 DropdownMenuItem(
@@ -937,14 +972,14 @@ private fun ProjectTreeRow(
 
     val icon = when (node.kind) {
         "folder" -> Icons.Default.Folder
-        "jianpu" -> Icons.Default.MusicNote
+        "jianpu", "staff" -> Icons.Default.MusicNote
         "drum" -> Icons.Default.GridOn
         "mtrack" -> Icons.Default.Layers
         else -> Icons.Default.MusicNote
     }
     val iconTint = when (node.kind) {
         "folder" -> palette.secondary
-        "jianpu" -> palette.accent
+        "jianpu", "staff" -> palette.accent
         "drum" -> palette.drumSnareColor
         "mtrack" -> palette.drumHihatColor
         else -> palette.secondary
@@ -1057,14 +1092,14 @@ private fun WorkstationMainColumn(
                 title = {
                     Column {
                         Text(
-                            text = activeTab?.name ?: (uiState.activeProject?.name ?: "Melody Notation"),
+                            text = activeTab?.name ?: (uiState.activeProject?.displayName ?: "Melody Notation"),
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (activeTab != null && uiState.activeProject != null) {
                             Text(
-                                text = "${uiState.activeProject.name} · ${activeTab.relativePath}",
+                                text = "${uiState.activeProject.displayName} · ${activeTab.relativePath}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondary,
                                 maxLines = 1,
@@ -1142,6 +1177,16 @@ private fun WorkstationMainColumn(
                             containerColor = palette.surface,
                         ) {
                             if (activeTab != null) {
+                                if (activeTab.kind == "jianpu") {
+                                    DropdownMenuItem(
+                                        text = { Text(uiText("转换为新五线谱", "Convert to new staff score"), color = palette.ink) },
+                                        leadingIcon = { Icon(Icons.Default.MusicNote, null, tint = palette.accent) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            viewModel.convertActiveToStaff()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(uiText("另存为到本地...", "Save copy to device..."), color = palette.ink) },
                                     leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = palette.accent) },
@@ -1167,7 +1212,7 @@ private fun WorkstationMainColumn(
                                         viewModel.exportActiveDocument("mid", saveToDevice = true)
                                     },
                                 )
-                                if (activeTab.kind == "jianpu") {
+                                if (activeTab.kind == "jianpu" || activeTab.kind == "staff") {
                                     DropdownMenuItem(
                                         text = { Text(uiText("导出 PNG 到本地...", "Save PNG to device..."), color = palette.ink) },
                                         leadingIcon = { Icon(Icons.Default.Download, null, tint = palette.secondary) },
@@ -1194,7 +1239,7 @@ private fun WorkstationMainColumn(
                                         viewModel.exportActiveDocument("mid", saveToDevice = false)
                                     },
                                 )
-                                if (activeTab.kind == "jianpu") {
+                                if (activeTab.kind == "jianpu" || activeTab.kind == "staff") {
                                     DropdownMenuItem(
                                         text = { Text(uiText("分享打印 PNG 乐谱", "Share print PNG"), color = palette.ink) },
                                         leadingIcon = { Icon(Icons.Default.Share, null, tint = palette.secondary) },
@@ -1314,6 +1359,16 @@ private fun WorkstationMainColumn(
                         ScoreEditorScreen(
                             state = activeTab.scoreState,
                             actions = actions,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+
+                    activeTab.kind == "staff" && activeTab.staffState != null -> {
+                        val path = activeTab.filePath
+                        StaffEditorScreen(
+                            state = activeTab.staffState,
+                            pianoActions = remember(path) { viewModel.pianoActionsFor(path) },
+                            onEdit = { viewModel.editStaff(path, it) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1524,7 +1579,7 @@ private fun DockedPlaybackTransportBar(
                 }
 
                 // Instrument selector chip (applies to .jianpu playback)
-                if (activeKind == "jianpu") {
+                if (activeKind == "jianpu" || activeKind == "staff") {
                     Box {
                         Surface(
                             color = palette.soft,
@@ -1629,7 +1684,7 @@ private fun EmptyWorkstationPlaceholder(
             color = palette.ink,
         )
         Text(
-            text = "从左侧项目树打开音乐文件，或新建简谱、鼓点与多轨工程。",
+            text = "从左侧项目树打开音乐文件，或新建简谱、五线谱、鼓点与多轨工程。",
             style = MaterialTheme.typography.bodyMedium,
             color = palette.secondary,
         )
@@ -1671,8 +1726,8 @@ private fun NewMusicFileDialog(
         textContentColor = palette.ink,
         title = { Text(uiText("新建音乐文件", "New Music File")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NewFileDialogKind.entries.forEach { item ->
                         FilterChip(
                             selected = kind == item,

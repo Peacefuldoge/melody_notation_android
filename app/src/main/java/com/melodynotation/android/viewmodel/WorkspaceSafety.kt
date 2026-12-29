@@ -55,6 +55,7 @@ internal fun OpenDocumentTab.afterRename(change: RenamedItemResult): OpenDocumen
         return updated.copy(arrJson = buildCanonicalArrangementJson(updated))
     }
     fun remapSnapshot(snapshot: UndoSnapshot): UndoSnapshot = when (snapshot) {
+        is UndoSnapshot.Staff -> UndoSnapshot.Staff(snapshot.document.copy(filePath = full))
         is UndoSnapshot.Score -> UndoSnapshot.Score(snapshot.document.copy(filePath = full))
         is UndoSnapshot.Drum -> UndoSnapshot.Drum(snapshot.document.copy(filePath = full))
         is UndoSnapshot.Arrangement -> UndoSnapshot.Arrangement(remapDocument(snapshot.document))
@@ -63,6 +64,7 @@ internal fun OpenDocumentTab.afterRename(change: RenamedItemResult): OpenDocumen
         filePath = full,
         relativePath = relative,
         name = relative.substringAfterLast('/'),
+        staffState = staffState?.copy(document = staffState.document.copy(filePath = full)),
         scoreState = scoreState?.copy(document = scoreState.document.copy(filePath = full)),
         drumState = drumState?.copy(document = drumState.document.copy(filePath = full)),
         arrangementState = arrangementState?.copy(document = remapDocument(arrangementState.document)),
