@@ -392,6 +392,37 @@ def create_project(storage_root: str, name: str) -> str:
         return _err(exc)
 
 
+def inspect_project_bundle(path: str) -> str:
+    from .project_bundle import inspect_bundle
+    try:
+        return _ok(inspect_bundle(Path(path)))
+    except Exception as exc:
+        return _err(exc)
+
+
+def export_project_bundle(root: str, output: str, include_attachments: bool = False) -> str:
+    from .project_bundle import pack_project, inspect_bundle, list_attachments
+    try:
+        optional = list_attachments(Path(root))
+        archive = pack_project(Path(root), Path(output), {'attachments': optional if include_attachments else []})
+        info = inspect_bundle(archive)
+        if optional and not include_attachments:
+            info['excluded_attachments'] = optional
+        return _ok(info)
+    except Exception as exc:
+        return _err(exc)
+
+
+def import_project_bundle(path: str, destination: str) -> str:
+    from .project_bundle import import_project_copy
+    try:
+        folder = import_project_copy(Path(path), Path(destination))
+        ws = ProjectWorkspace(folder)
+        return _ok({'name': ws.name, 'path': str(ws.root), 'doc_count': len(ws.list_assets())})
+    except Exception as exc:
+        return _err(exc)
+
+
 def list_project_tree(project_root: str) -> str:
     try:
         ws = ProjectWorkspace(Path(project_root))

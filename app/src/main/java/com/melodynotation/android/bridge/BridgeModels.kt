@@ -15,6 +15,26 @@ data class BridgeEnvelope<T>(
 // =============================================================================
 
 @Serializable
+data class BundleEntry(
+    val path: String,
+    val size: Long = 0,
+    val sha256: String = "",
+)
+
+@Serializable
+data class ProjectBundlePreview(
+    val status: String,
+    val name: String = "",
+    val issues: List<String> = emptyList(),
+    val files: List<BundleEntry> = emptyList(),
+    @SerialName("required_features") val requiredFeatures: List<String> = emptyList(),
+    @SerialName("excluded_attachments") val excludedAttachments: List<String> = emptyList(),
+) {
+    val editable: Boolean get() = status == "ready"
+    val canTransfer: Boolean get() = editable || status == "read_only"
+}
+
+@Serializable
 data class ProjectInfo(
     val name: String,
     val path: String,

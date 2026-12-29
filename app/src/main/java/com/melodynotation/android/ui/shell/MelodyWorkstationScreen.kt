@@ -125,6 +125,7 @@ private enum class NewFileDialogKind(val kindKey: String, val labelZh: String, v
 fun MelodyWorkstationScreen(
     viewModel: WorkspaceViewModel,
     onRequestImportFile: () -> Unit = {},
+    onRequestImportBundle: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -182,6 +183,8 @@ fun MelodyWorkstationScreen(
                         onSearchQueryChange = viewModel::updateSearchQuery,
                         onRequestNewFile = { kind -> newFileDialogKind = kind },
                         onRequestImportFile = onRequestImportFile,
+                        onRequestImportBundle = onRequestImportBundle,
+                        onRequestExportBundle = viewModel::exportProjectBundle,
                         onRequestNewFolder = { showNewFolderDialog = true },
                         onOpenTrash = viewModel::openTrashDialog,
                         onOpenNode = viewModel::openDocument,
@@ -236,6 +239,14 @@ fun MelodyWorkstationScreen(
                             onRequestNewFile = { kind ->
                                 scope.launch { drawerState.close() }
                                 newFileDialogKind = kind
+                            },
+                            onRequestImportBundle = {
+                                scope.launch { drawerState.close() }
+                                onRequestImportBundle()
+                            },
+                            onRequestExportBundle = {
+                                scope.launch { drawerState.close() }
+                                viewModel.exportProjectBundle()
                             },
                             onRequestImportFile = {
                                 scope.launch { drawerState.close() }
@@ -467,6 +478,13 @@ fun MelodyWorkstationScreen(
                 }
             },
         )
+    } else if (uiState.bundlePrompt != null) {
+        BundlePreviewDialog(
+            prompt = uiState.bundlePrompt!!,
+            onCancel = viewModel::dismissBundlePrompt,
+            onConfirm = viewModel::confirmBundlePrompt,
+            onIncludeAttachments = viewModel::includeBundleAttachments,
+        )
     } else if (uiState.changingWorkspace) {
         androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
             CircularProgressIndicator(color = palette.accent)
@@ -536,6 +554,8 @@ private fun ProjectSidebarPanel(
     onSearchQueryChange: (String) -> Unit,
     onRequestNewFile: (NewFileDialogKind) -> Unit,
     onRequestImportFile: () -> Unit,
+    onRequestImportBundle: () -> Unit,
+    onRequestExportBundle: () -> Unit,
     onRequestNewFolder: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenNode: (TreeNode) -> Unit,
@@ -591,6 +611,23 @@ private fun ProjectSidebarPanel(
                         onClick = {
                             showProjectMoreMenu = false
                             onRequestNewProject()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(uiText("导入工程包", "Import project bundle"), color = palette.ink) },
+                        leadingIcon = { Icon(Icons.Default.FileOpen, null, tint = palette.secondary) },
+                        onClick = {
+                            showProjectMoreMenu = false
+                            onRequestImportBundle()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(uiText("导出工程包", "Export project bundle"), color = palette.ink) },
+                        leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = palette.secondary) },
+                        enabled = uiState.activeProject != null,
+                        onClick = {
+                            showProjectMoreMenu = false
+                            onRequestExportBundle()
                         },
                     )
                     DropdownMenuItem(

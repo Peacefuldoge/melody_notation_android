@@ -109,6 +109,7 @@ data class ImageTranscribeUiState(
 data class WorkspaceUiState(
     val isInitializing: Boolean = true,
     val draftPrompt: DraftPrompt? = null,
+    val bundlePrompt: BundlePrompt? = null,
     val changingWorkspace: Boolean = false,
     val themeId: MelodyThemeId = MelodyThemeId.LIGHT,
     val language: UiLanguage = UiLanguage.ZH,
@@ -479,6 +480,94 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     // External File Import & Local Device Save (Android SAF)
     // =========================================================================
 
+    fun inspectBundleFromUri(uri: Uri) {
+        changeWorkspace(affected = { false }) {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { stageBundle(it, exportCacheDir) }
+                        ?: error("无法读取所选工程包")
+                }
+            }.getOrElse {
+                notify("读取工程包失败：${it.message}")
+                return@changeWorkspace
+            }
+            PythonBridge.inspectProjectBundle(file.absolutePath).onSuccess { preview ->
+                _uiState.update { it.copy(bundlePrompt = BundlePrompt(preview, file, exporting = false)) }
+            }.onFailure {
+                file.delete()
+                notify("检查工程包失败：${it.message}")
+            }
+        }
+    }
+
+    fun exportProjectBundle() = prepareBundleExport(includeAttachments = false)
+
+    fun includeBundleAttachments() {
+        val prompt = _uiState.value.bundlePrompt ?: return
+        if (!prompt.exporting || prompt.includedAttachments || prompt.preview.excludedAttachments.isEmpty()) return
+        dismissBundlePrompt()
+        prepareBundleExport(includeAttachments = true)
+    }
+
+    private fun prepareBundleExport(includeAttachments: Boolean) {
+        val root = _uiState.value.activeProject?.path ?: return
+        changeWorkspace(keepsTabs = true, affected = { !includeAttachments }) {
+            val file = File(exportCacheDir, "bundle-${java.util.UUID.randomUUID()}.melodypack")
+            PythonBridge.exportProjectBundle(root, file.absolutePath, includeAttachments).onSuccess { preview ->
+                val prompt = BundlePrompt(preview, file, exporting = true, includedAttachments = includeAttachments)
+                _uiState.update { it.copy(bundlePrompt = prompt) }
+            }.onFailure {
+                file.delete()
+                notify("导出工程包失败：${it.message}")
+            }
+        }
+    }
+
+    fun dismissBundlePrompt() {
+        val prompt = _uiState.value.bundlePrompt ?: return
+        _uiState.update { it.copy(bundlePrompt = null) }
+        prompt.staged.delete()
+    }
+
+    fun confirmBundlePrompt() {
+        val prompt = _uiState.value.bundlePrompt ?: return
+        if (!prompt.preview.canTransfer || _uiState.value.changingWorkspace) return
+        _uiState.update { it.copy(bundlePrompt = null) }
+        val file = prompt.staged
+        if (prompt.exporting || !prompt.preview.editable) {
+            // A future-version project must be passed through byte-for-byte, never reserialized.
+            val name = prompt.preview.name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "Melody" }
+            val sent = _saveToDeviceEvents.tryEmit(
+                SaveToDeviceEvent("$name.melodypack", "application/zip", file.absolutePath)
+            )
+            if (!sent) {
+                file.delete()
+                notify("无法打开系统文件选择器，请重试")
+            }
+            return
+        }
+        changeWorkspace(onFinished = { file.delete() }) {
+            val destination = withContext(Dispatchers.IO) {
+                runCatching { newProjectDestination(projectsRoot, prompt.preview.name) }
+            }.getOrElse {
+                notify("无法创建工程副本：${it.message}")
+                return@changeWorkspace
+            }
+            PythonBridge.importProjectBundle(file.absolutePath, destination.absolutePath)
+                .onSuccess { project ->
+                    refreshProjectsListOnly()
+                    activateProject(project)
+                }.onFailure { notify("导入工程包失败：${it.message}") }
+        }
+    }
+
+    fun cancelDeviceSave(sourceFilePath: String) {
+        val file = File(sourceFilePath)
+        if (file.parentFile == exportCacheDir && file.name.startsWith("bundle-") && file.extension == "melodypack") {
+            file.delete()
+        }
+    }
+
     fun importDocumentFromUri(uri: Uri) {
         val projectRoot = _uiState.value.activeProject?.path
         if (projectRoot == null) {
@@ -490,7 +579,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 runCatching {
                     val fileName = resolveUriDisplayName(uri) ?: "imported.jianpu"
                     val text = appContext.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader(Charsets.UTF_8).readText()
+                        readMusicDocument(input, fileName)
                     } ?: throw IllegalStateException("无法读取所选文件内容")
                     fileName to text
                 }
@@ -566,6 +655,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     resolveUriDisplayName(targetUri) ?: src.name
                 }
             }
+            cancelDeviceSave(sourceFilePath)
             result.onSuccess { savedName ->
                 notify("已保存到本地：$savedName")
             }.onFailure { err ->
@@ -983,13 +1073,18 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private fun changeWorkspace(
         keepsTabs: Boolean = false,
         affected: (OpenDocumentTab) -> Boolean = { true },
+        onFinished: () -> Unit = {},
         change: suspend () -> Unit,
     ) {
         val state = _uiState.value
-        if (state.changingWorkspace) return
+        if (state.changingWorkspace) {
+            onFinished()
+            return
+        }
         if (state.audioTranscribeState.isRecording || state.audioTranscribeState.isProcessing ||
             state.imageTranscribeState.isProcessing
         ) {
+            onFinished()
             notify("请先结束录音或等识谱完成")
             return
         }
@@ -1016,6 +1111,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } finally {
                 draftDecision = null
+                onFinished()
                 _uiState.update { it.copy(changingWorkspace = false, draftPrompt = null) }
             }
         }
@@ -2659,6 +2755,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        _uiState.value.bundlePrompt?.staged?.delete()
         renderJobs.values.forEach { it.cancel() }
         renderJobs.clear()
         micObserveJob?.cancel()

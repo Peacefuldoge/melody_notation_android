@@ -13,7 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -24,7 +24,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melodynotation.android.ui.shell.MelodyWorkstationScreen
 import com.melodynotation.android.ui.theme.LocalMelodyPalette
 import com.melodynotation.android.ui.theme.MelodyTheme
-import com.melodynotation.android.viewmodel.SaveToDeviceEvent
 import com.melodynotation.android.viewmodel.ShareFileEvent
 import com.melodynotation.android.viewmodel.WorkspaceViewModel
 import java.io.File
@@ -37,7 +36,7 @@ class MainActivity : ComponentActivity() {
             val workspaceViewModel: WorkspaceViewModel = viewModel()
             val uiState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
 
-            var pendingSaveEvent by remember { mutableStateOf<SaveToDeviceEvent?>(null) }
+            var pendingSavePath by rememberSaveable { mutableStateOf<String?>(null) }
 
             val openDocumentLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument(),
@@ -47,13 +46,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val openBundleLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri -> uri?.let(workspaceViewModel::inspectBundleFromUri) }
+
             val createDocumentLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.CreateDocument("*/*"),
             ) { uri: Uri? ->
-                val event = pendingSaveEvent
-                pendingSaveEvent = null
-                if (uri != null && event != null) {
-                    workspaceViewModel.writeFileToUri(event.sourceFilePath, uri)
+                val source = pendingSavePath
+                pendingSavePath = null
+                if (source != null) {
+                    if (uri != null) workspaceViewModel.writeFileToUri(source, uri)
+                    else workspaceViewModel.cancelDeviceSave(source)
                 }
             }
 
@@ -65,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(workspaceViewModel) {
                 workspaceViewModel.saveToDeviceEvents.collect { event ->
-                    pendingSaveEvent = event
+                    pendingSavePath = event.sourceFilePath
                     createDocumentLauncher.launch(event.suggestedName)
                 }
             }
@@ -89,6 +93,7 @@ class MainActivity : ComponentActivity() {
                 MelodyWorkstationScreen(
                     viewModel = workspaceViewModel,
                     onRequestImportFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                    onRequestImportBundle = { openBundleLauncher.launch(arrayOf("*/*")) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }

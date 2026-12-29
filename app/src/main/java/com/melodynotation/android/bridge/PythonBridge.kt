@@ -82,6 +82,16 @@ object PythonBridge {
     suspend fun deleteProject(projectRoot: String): Result<DeletedProjectResult> =
         callJson("delete_project", projectRoot)
 
+    suspend fun inspectProjectBundle(path: String): Result<ProjectBundlePreview> =
+        callJson("inspect_project_bundle", path)
+
+    suspend fun exportProjectBundle(
+        root: String, output: String, includeAttachments: Boolean = false,
+    ): Result<ProjectBundlePreview> = callJson("export_project_bundle", root, output, includeAttachments)
+
+    suspend fun importProjectBundle(path: String, destination: String): Result<ProjectInfo> =
+        callJson("import_project_bundle", path, destination)
+
     suspend fun importExternalDocument(
         projectRoot: String,
         filename: String,
