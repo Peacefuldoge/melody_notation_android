@@ -1,5 +1,7 @@
 # Melody Notation Android
 
+本项目源代码采用 [Mozilla Public License 2.0（MPL-2.0）](LICENSE)。第三方依赖和资源遵循各自的许可条款。
+
 **移动端可编辑简谱 · 离线听音识谱 · 图片识谱 · 鼓点音序器 · 多轨工作台 · 触屏/USB-MIDI 钢琴录制**
 
 > 当前版本：**v1.0.0-android**（与桌面版 [Melody Notation](https://github.com/Peacefuldoge/melody_notation) v1.0.0 共享核心音乐引擎与文件格式，100% 双向互通）
